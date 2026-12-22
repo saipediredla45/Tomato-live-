@@ -104,10 +104,16 @@ import {
   RESTAURANT_LIST_CACHE_PREFIX,
   RIDERS_PUBLIC_CACHE_KEY,
 } from './src/lib/cache.ts';
+import crypto from 'node:crypto';
 import {
   autoFulfillPartnerOrder,
   confirmOrderPaymentViaWebhook,
 } from './src/services/order-fulfillment.ts';
+import {
+  evalActorsRequestSchema,
+  resolveOrSeedEvalActors,
+  verifyEvalSecret,
+} from './src/services/eval-actors.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -115,9 +121,93 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
+function buildAllowedOrigins(): Set<string> {
+  const origins = new Set<string>();
+  const appUrl = process.env.APP_URL?.trim();
+  if (appUrl && /^https?:\/\//.test(appUrl)) {
+    try {
+      origins.add(new URL(appUrl).origin);
+    } catch {
+      // Ignore malformed APP_URL
+    }
+  }
+  const extra = process.env.CORS_ALLOWED_ORIGINS || '';
+  for (const raw of extra.split(',')) {
+    const trimmed = raw.trim();
+    if (trimmed && /^https?:\/\//.test(trimmed)) {
+      try {
+        origins.add(new URL(trimmed).origin);
+      } catch {
+        // Ignore malformed origin entry
+      }
+    }
+  }
+  if (!IS_PROD) {
+    origins.add(`http://localhost:${PORT}`);
+    origins.add(`http://127.0.0.1:${PORT}`);
+  }
+  return origins;
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  const allowedOrigins = buildAllowedOrigins();
+
+  // Security headers (no X-Frame-Options so iframe preview works cleanly)
+  app.use((req: Request, res: Response, next) => {
+    const requestId =
+      typeof req.headers['x-request-id'] === 'string' && req.headers['x-request-id'].trim()
+        ? req.headers['x-request-id'].trim().slice(0, 64)
+        : crypto.randomUUID();
+    res.setHeader('X-Request-Id', requestId);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('X-DNS-Prefetch-Control', 'off');
+
+    const origin = req.headers.origin;
+    if (typeof origin === 'string' && origin.length > 0) {
+      res.setHeader('Vary', 'Origin');
+      if (allowedOrigins.has(origin)) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+        res.setHeader(
+          'Access-Control-Allow-Headers',
+          'Content-Type, Authorization, Idempotency-Key, X-Webhook-Signature, X-Webhook-Timestamp, X-Eval-Secret',
+        );
+        res.setHeader(
+          'Access-Control-Allow-Methods',
+          'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+        );
+      }
+      if (req.method === 'OPTIONS') {
+        res.status(allowedOrigins.has(origin) ? 204 : 403).end();
+        return;
+      }
+    }
+
+    if (req.path.startsWith('/api')) {
+      const startedAt = Date.now();
+      res.on('finish', () => {
+        if (req.path === '/api/health' && !IS_PROD) return;
+        console.log(
+          JSON.stringify({
+            scope: 'http',
+            timestamp: new Date().toISOString(),
+            requestId,
+            method: req.method,
+            path: req.path,
+            status: res.statusCode,
+            durationMs: Date.now() - startedAt,
+          }),
+        );
+      });
+    }
+
+    next();
+  });
 
   // MUST be registered BEFORE express.json() so HMAC-SHA256 verifies the exact raw bytes.
   app.post(
@@ -192,6 +282,66 @@ async function startServer(): Promise<void> {
       res.status(200).json(result);
     } catch (error) {
       handleRouteError(res, error, 'Failed to answer tracking question.');
+    }
+  });
+
+  app.post('/api/eval/actors', async (req: AuthRequest, res: Response) => {
+    try {
+      const evalSecretHeader =
+        typeof req.headers['x-eval-secret'] === 'string'
+          ? req.headers['x-eval-secret']
+          : undefined;
+      const secretValid = verifyEvalSecret(evalSecretHeader, process.env.EVAL_API_SECRET);
+
+      if (!secretValid) {
+        await requireAuth(req, res, () => {
+          if (req.auth?.user.role !== 'ADMIN') {
+            sendError(
+              res,
+              403,
+              'FORBIDDEN',
+              'Admin role or valid X-Eval-Secret header is required.',
+            );
+            return;
+          }
+          void (async () => {
+            try {
+              const parsed = evalActorsRequestSchema.safeParse(req.body ?? {});
+              if (!parsed.success) {
+                sendError(
+                  res,
+                  400,
+                  'VALIDATION_ERROR',
+                  'Invalid eval actors request.',
+                  parsed.error.flatten().fieldErrors,
+                );
+                return;
+              }
+              const actors = await resolveOrSeedEvalActors(parsed.data);
+              res.status(parsed.data.mode === 'seed' ? 201 : 200).json({ actors });
+            } catch (error) {
+              handleRouteError(res, error, 'Failed to resolve evaluation actors.');
+            }
+          })();
+        });
+        return;
+      }
+
+      const parsed = evalActorsRequestSchema.safeParse(req.body ?? {});
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Invalid eval actors request.',
+          parsed.error.flatten().fieldErrors,
+        );
+        return;
+      }
+      const actors = await resolveOrSeedEvalActors(parsed.data);
+      res.status(parsed.data.mode === 'seed' ? 201 : 200).json({ actors });
+    } catch (error) {
+      handleRouteError(res, error, 'Failed to resolve evaluation actors.');
     }
   });
 
@@ -341,6 +491,18 @@ async function startServer(): Promise<void> {
           post: {
             summary:
               'HMAC-SHA256 verified payment webhook endpoint supporting idempotent payment.succeeded, payment.failed, and payment.refunded events',
+          },
+        },
+        '/api/orders/{id}/confirm-payment': {
+          post: {
+            summary:
+              'Confirm an online order payment through server-side HMAC-SHA256 webhook verification and trigger partner fulfillment',
+          },
+        },
+        '/api/eval/actors': {
+          post: {
+            summary:
+              'Lookup seeded evaluation actors or provision isolated eval fixtures (ADMIN Bearer token or constant-time X-Eval-Secret header)',
           },
         },
         '/api/ai/track/ask': {
@@ -1784,12 +1946,37 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Tomato Live running on http://localhost:${PORT}`);
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(
+      JSON.stringify({
+        scope: 'server',
+        event: 'started',
+        timestamp: new Date().toISOString(),
+        port: PORT,
+        mode: IS_PROD ? 'production' : 'development',
+      }),
+    );
     if (process.env['DISABLE_EMBEDDED_DISPATCH_WORKER'] !== 'true') {
-      startEmbeddedDispatchWorkerLoop();
+      stopWorker = startEmbeddedDispatchWorkerLoop();
     }
   });
+
+  let stopWorker: (() => void) | null = null;
+  const shutdown = (signal: string) => {
+    console.log(
+      JSON.stringify({
+        scope: 'server',
+        event: 'shutdown',
+        timestamp: new Date().toISOString(),
+        signal,
+      }),
+    );
+    stopWorker?.();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+  process.once('SIGTERM', () => shutdown('SIGTERM'));
+  process.once('SIGINT', () => shutdown('SIGINT'));
 }
 
 startServer().catch((err) => {
