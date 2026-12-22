@@ -106,8 +106,8 @@ import {
 } from './src/lib/cache.ts';
 import crypto from 'node:crypto';
 import {
-  autoFulfillPartnerOrder,
   confirmOrderPaymentViaWebhook,
+  schedulePartnerFulfillment,
 } from './src/services/order-fulfillment.ts';
 import {
   evalActorsRequestSchema,
@@ -175,7 +175,7 @@ async function startServer(): Promise<void> {
         res.setHeader('Access-Control-Allow-Credentials', 'true');
         res.setHeader(
           'Access-Control-Allow-Headers',
-          'Content-Type, Authorization, Idempotency-Key, X-Webhook-Signature, X-Webhook-Timestamp, X-Eval-Secret',
+          'Content-Type, Authorization, Idempotency-Key, X-Webhook-Signature, X-Webhook-Timestamp, X-Eval-Secret, X-Confirm-Payment',
         );
         res.setHeader(
           'Access-Control-Allow-Methods',
@@ -1625,9 +1625,39 @@ async function startServer(): Promise<void> {
         idempotencyKey,
       });
 
+      const confirmInline = req.header('X-Confirm-Payment')?.toLowerCase() === 'true';
       let fulfillment = null;
+
       if (!replayed && parsed.data.paymentMethod === 'cash_on_delivery') {
-        fulfillment = await autoFulfillPartnerOrder(created.id);
+        schedulePartnerFulfillment(created.id);
+        fulfillment = {
+          autoConfirmed: false,
+          dispatched: false,
+          assignedRiderId: null,
+          scheduledInBackground: true,
+        };
+      } else if (!replayed && confirmInline && parsed.data.paymentMethod !== 'cash_on_delivery') {
+        try {
+          const confirmRes = await confirmOrderPaymentViaWebhook({
+            orderId: created.id,
+            actorUserId: user.id,
+            actorRole: user.role,
+            runFulfillmentInBackground: true,
+            knownOrder: {
+              id: created.id,
+              customerId: created.customerId,
+              status: created.status,
+              paymentStatus: created.paymentStatus,
+              totalAmount: created.totalAmount,
+            },
+          });
+          fulfillment = confirmRes.fulfillment;
+        } catch (confirmError) {
+          console.warn(
+            `[POST /api/orders] Deferred payment confirmation for ${created.id}:`,
+            confirmError instanceof Error ? confirmError.message : String(confirmError),
+          );
+        }
       }
 
       const detail = await getOrderDetailForCustomer(created.id, user.id, user.role);
@@ -1657,6 +1687,7 @@ async function startServer(): Promise<void> {
           orderId: id,
           actorUserId: user.id,
           actorRole: user.role,
+          runFulfillmentInBackground: true,
         });
         const detail = await getOrderDetailForCustomer(id, user.id, user.role);
         res.json({

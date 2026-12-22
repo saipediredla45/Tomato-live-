@@ -127,7 +127,12 @@ export function CheckoutPage() {
 
       const orderRes = await apiClient.post<{
         order: OrderDetail;
-        fulfillment?: { autoConfirmed: boolean; dispatched: boolean; assignedRiderId: string | null } | null;
+        fulfillment?: {
+          autoConfirmed: boolean;
+          dispatched: boolean;
+          assignedRiderId: string | null;
+          scheduledInBackground?: boolean;
+        } | null;
       }>(
         '/api/orders',
         {
@@ -143,46 +148,32 @@ export function CheckoutPage() {
           paymentMethod,
         },
         {
-          headers: { 'Idempotency-Key': idempotencyKey },
+          headers: {
+            'Idempotency-Key': idempotencyKey,
+            ...(paymentMethod !== 'cash_on_delivery' ? { 'X-Confirm-Payment': 'true' } : {}),
+          },
         },
       );
 
-      let finalOrder = orderRes.data.order;
+      const finalOrder = orderRes.data.order;
       idempotencyKeyRef.current = null;
       clearCart();
 
-      // Online payment confirmation runs strictly on the server via HMAC-SHA256 webhook verification.
-      if (paymentMethod !== 'cash_on_delivery') {
-        try {
-          const confirmRes = await apiClient.post<{ order: OrderDetail }>(
-            `/api/orders/${encodeURIComponent(finalOrder.id)}/confirm-payment`,
-          );
-          finalOrder = confirmRes.data.order;
-          showToast(
-            finalOrder.rider
-              ? `Order ${finalOrder.orderNumber} confirmed! ${finalOrder.rider.fullName} is assigned.`
-              : `Order ${finalOrder.orderNumber} confirmed! Assigning a delivery partner.`,
-            'success',
-          );
-          navigate(`/orders/${finalOrder.id}?confirmed=1`, { replace: true });
-          return;
-        } catch (confirmErr) {
-          showToast(
-            `Order ${finalOrder.orderNumber} placed — please finish payment confirmation (${getApiErrorMessage(confirmErr, 'retry from order details')}).`,
-            'info',
-          );
-          navigate(`/orders/${finalOrder.id}`, { replace: true });
-          return;
-        }
-      }
+      const paidOrCod =
+        paymentMethod === 'cash_on_delivery' || finalOrder.paymentStatus === 'paid';
 
       showToast(
-        finalOrder.rider
-          ? `Order ${finalOrder.orderNumber} confirmed! ${finalOrder.rider.fullName} is assigned.`
-          : `Order ${finalOrder.orderNumber} confirmed! Assigning a delivery partner.`,
-        'success',
+        paidOrCod
+          ? finalOrder.rider
+            ? `Order ${finalOrder.orderNumber} confirmed! ${finalOrder.rider.fullName} is assigned.`
+            : `Order ${finalOrder.orderNumber} confirmed! Assigning a delivery partner.`
+          : `Order ${finalOrder.orderNumber} placed — please finish payment confirmation.`,
+        paidOrCod ? 'success' : 'info',
       );
-      navigate(`/orders/${finalOrder.id}?confirmed=1`, { replace: true });
+      navigate(`/orders/${finalOrder.id}${paidOrCod ? '?confirmed=1' : ''}`, {
+        replace: true,
+        state: { initialOrder: finalOrder },
+      });
     } catch (err) {
       const message = getApiErrorMessage(err, 'Unable to place order.');
       setError(message);

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Bike,
@@ -35,12 +35,16 @@ function formatPaymentProvider(provider?: string | null): string {
 
 export function OrderDetailPage() {
   const { id = '' } = useParams();
+  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const justConfirmed = searchParams.get('confirmed') === '1';
   const { showToast } = useToast();
 
-  const [order, setOrder] = useState<OrderDetail | null>(null);
-  const [loading, setLoading] = useState(true);
+  const navInitialOrder = (location.state as { initialOrder?: OrderDetail } | null)?.initialOrder;
+  const matchingInitial = navInitialOrder && navInitialOrder.id === id ? navInitialOrder : null;
+
+  const [order, setOrder] = useState<OrderDetail | null>(matchingInitial);
+  const [loading, setLoading] = useState(!matchingInitial);
   const [error, setError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [confirmingPayment, setConfirmingPayment] = useState(false);
@@ -70,17 +74,18 @@ export function OrderDetailPage() {
   );
 
   useEffect(() => {
-    void loadDetail(false);
-  }, [loadDetail]);
+    void loadDetail(Boolean(matchingInitial));
+  }, [loadDetail, matchingInitial]);
 
-  // Poll silently while the order is active so confirmation and rider assignment update live.
+  // Poll rapidly (1.5s) while waiting for rider assignment, then every 4s while active.
   useEffect(() => {
     if (!order) return;
     if (order.status === 'DELIVERED' || order.status === 'CANCELLED') return;
     if (order.rider && order.status === 'PICKED_UP') return;
+    const intervalMs = !order.rider ? 1500 : 4000;
     const timer = window.setInterval(() => {
       void loadDetail(true);
-    }, 4000);
+    }, intervalMs);
     return () => window.clearInterval(timer);
   }, [order, loadDetail]);
 
@@ -377,11 +382,16 @@ export function OrderDetailPage() {
                   </Link>
                 </div>
               ) : (
-                <p className="mt-3 text-sm text-slate-600">
-                  {needsOnlinePayment
-                    ? 'A delivery partner will be assigned right after payment is confirmed.'
-                    : 'Assigning the nearest available delivery partner…'}
-                </p>
+                <div className="mt-3 flex items-center gap-2 text-sm text-slate-600">
+                  {!needsOnlinePayment && (
+                    <Loader2 className="h-4 w-4 shrink-0 animate-spin text-[#E53935]" aria-hidden="true" />
+                  )}
+                  <p>
+                    {needsOnlinePayment
+                      ? 'A delivery partner will be assigned right after payment is confirmed.'
+                      : 'Assigning the nearest available delivery partner…'}
+                  </p>
+                </div>
               )}
             </section>
           )}

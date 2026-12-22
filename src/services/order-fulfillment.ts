@@ -27,6 +27,23 @@ export interface FulfillmentSummary {
   autoConfirmed: boolean;
   dispatched: boolean;
   assignedRiderId: string | null;
+  scheduledInBackground?: boolean;
+}
+
+const inFlightFulfillments = new Set<string>();
+
+/**
+ * Fires partner kitchen confirmation and nearest-rider assignment in the background
+ * so checkout and payment HTTP responses return quickly without blocking on dispatch.
+ */
+export function schedulePartnerFulfillment(orderId: string): void {
+  if (inFlightFulfillments.has(orderId)) return;
+  inFlightFulfillments.add(orderId);
+  setImmediate(() => {
+    void autoFulfillPartnerOrder(orderId).finally(() => {
+      inFlightFulfillments.delete(orderId);
+    });
+  });
 }
 
 /**
@@ -168,22 +185,34 @@ export async function confirmOrderPaymentViaWebhook(params: {
   orderId: string;
   actorUserId: string;
   actorRole: UserRole;
+  runFulfillmentInBackground?: boolean;
+  knownOrder?: {
+    id: string;
+    customerId: string;
+    status: string;
+    paymentStatus: string;
+    totalAmount: string;
+  };
 }): Promise<{
   alreadyPaid: boolean;
   webhookStatus: number;
   fulfillment: FulfillmentSummary;
 }> {
-  const [order] = await db
-    .select({
-      id: orders.id,
-      customerId: orders.customerId,
-      status: orders.status,
-      paymentStatus: orders.paymentStatus,
-      totalAmount: orders.totalAmount,
-    })
-    .from(orders)
-    .where(eq(orders.id, params.orderId))
-    .limit(1);
+  const order =
+    params.knownOrder ??
+    (
+      await db
+        .select({
+          id: orders.id,
+          customerId: orders.customerId,
+          status: orders.status,
+          paymentStatus: orders.paymentStatus,
+          totalAmount: orders.totalAmount,
+        })
+        .from(orders)
+        .where(eq(orders.id, params.orderId))
+        .limit(1)
+    )[0];
 
   if (!order) {
     throw new AppError(404, 'NOT_FOUND', 'Order not found.');
@@ -197,8 +226,21 @@ export async function confirmOrderPaymentViaWebhook(params: {
     throw new AppError(409, 'ORDER_CANCELLED', 'Cannot confirm payment for a cancelled order.');
   }
 
+  const runFulfillment = async (): Promise<FulfillmentSummary> => {
+    if (params.runFulfillmentInBackground) {
+      schedulePartnerFulfillment(order.id);
+      return {
+        autoConfirmed: false,
+        dispatched: false,
+        assignedRiderId: null,
+        scheduledInBackground: true,
+      };
+    }
+    return autoFulfillPartnerOrder(order.id);
+  };
+
   if (order.paymentStatus === 'paid') {
-    const fulfillment = await autoFulfillPartnerOrder(order.id);
+    const fulfillment = await runFulfillment();
     return { alreadyPaid: true, webhookStatus: 200, fulfillment };
   }
 
@@ -219,24 +261,12 @@ export async function confirmOrderPaymentViaWebhook(params: {
   });
 
   if (intent.status === 'captured') {
-    const fulfillment = await autoFulfillPartnerOrder(order.id);
+    const fulfillment = await runFulfillment();
     return { alreadyPaid: true, webhookStatus: 200, fulfillment };
   }
 
-  const [paymentRow] = await db
-    .select({
-      id: payments.id,
-      provider: payments.provider,
-      providerPaymentId: payments.providerPaymentId,
-    })
-    .from(payments)
-    .where(eq(payments.id, intent.paymentId))
-    .limit(1);
-
   const webhookProvider: WebhookProvider =
-    paymentRow?.provider === 'stripe' || paymentRow?.provider === 'razorpay'
-      ? paymentRow.provider
-      : 'mock';
+    intent.provider === 'stripe' || intent.provider === 'razorpay' ? intent.provider : 'mock';
 
   // Use env secret when configured; otherwise use an ephemeral per-call CSPRNG secret in non-prod.
   const signingSecret = envSecret || crypto.randomBytes(32).toString('hex');
@@ -248,7 +278,7 @@ export async function confirmOrderPaymentViaWebhook(params: {
     provider: webhookProvider,
     orderId: order.id,
     paymentId: intent.paymentId,
-    providerPaymentId: paymentRow?.providerPaymentId || intent.providerPaymentId,
+    providerPaymentId: intent.providerPaymentId,
     amountCents,
     currency: intent.currency || 'USD',
   });
@@ -268,7 +298,7 @@ export async function confirmOrderPaymentViaWebhook(params: {
     );
   }
 
-  const fulfillment = await autoFulfillPartnerOrder(order.id);
+  const fulfillment = await runFulfillment();
   return {
     alreadyPaid: false,
     webhookStatus: webhookResult.httpStatus,
