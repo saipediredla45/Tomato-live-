@@ -1,0 +1,6 @@
+{
+  "name": "Tomato Live",
+  "description": "Part 1 foundation for the Tomato Live food delivery platform featuring a Django REST Framework, PostgreSQL, Redis, Celery, and OpenAPI 3 scaffold paired with a live health-check status dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

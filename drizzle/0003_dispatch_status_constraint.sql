@@ -1,0 +1,2 @@
+ALTER TABLE "order_dispatch_events" DROP CONSTRAINT "chk_dispatch_event_status";--> statement-breakpoint
+ALTER TABLE "order_dispatch_events" ADD CONSTRAINT "chk_dispatch_event_status_v2" CHECK ("order_dispatch_events"."status" IN ('PENDING', 'PROCESSING', 'AWAITING_RESPONSE', 'DISPATCHED', 'EXHAUSTED', 'CANCELLED', 'FAILED'));

@@ -1,0 +1,7 @@
+ALTER TABLE "rider_profiles" ADD COLUMN "last_latitude" numeric(9, 6);--> statement-breakpoint
+ALTER TABLE "rider_profiles" ADD COLUMN "last_longitude" numeric(9, 6);--> statement-breakpoint
+CREATE INDEX "idx_rider_loc_rider_time_desc" ON "rider_locations" USING btree ("rider_id","recorded_at" DESC NULLS LAST);--> statement-breakpoint
+CREATE INDEX "idx_rider_available_geo" ON "rider_profiles" USING btree ("last_latitude","last_longitude") WHERE "rider_profiles"."is_online" = true AND "rider_profiles"."availability_status" = 'available' AND "rider_profiles"."last_latitude" IS NOT NULL AND "rider_profiles"."last_longitude" IS NOT NULL;--> statement-breakpoint
+ALTER TABLE "rider_locations" ADD CONSTRAINT "chk_rider_loc_accuracy_nonneg" CHECK ("rider_locations"."accuracy_meters" IS NULL OR "rider_locations"."accuracy_meters" >= 0);--> statement-breakpoint
+ALTER TABLE "rider_profiles" ADD CONSTRAINT "chk_rider_valid_status" CHECK ("rider_profiles"."availability_status" IN ('offline', 'available', 'busy', 'suspended'));--> statement-breakpoint
+ALTER TABLE "rider_profiles" ADD CONSTRAINT "chk_rider_last_coords_pair_valid" CHECK (("rider_profiles"."last_latitude" IS NULL AND "rider_profiles"."last_longitude" IS NULL) OR ("rider_profiles"."last_latitude" IS NOT NULL AND "rider_profiles"."last_longitude" IS NOT NULL AND "rider_profiles"."last_latitude" >= -90 AND "rider_profiles"."last_latitude" <= 90 AND "rider_profiles"."last_longitude" >= -180 AND "rider_profiles"."last_longitude" <= 180));

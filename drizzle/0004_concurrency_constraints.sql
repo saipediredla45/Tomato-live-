@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "uq_offer_per_order_rider" ON "rider_offers" USING btree ("order_id","rider_id");
