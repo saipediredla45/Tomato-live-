@@ -1,4 +1,5 @@
 import { ArrowLeft, Minus, Plus } from 'lucide-react';
+import { estimateDeliveryTiming, formatInr } from '../lib/nearby-booking';
 import type { CartItem, MenuItem, RestaurantDetail } from '../types';
 
 interface MenuViewProps {
@@ -45,9 +46,11 @@ export function MenuView({
           <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
             <span>{restaurant.cuisine}</span>
             <span aria-hidden="true">·</span>
-            <span className="tabular-nums">{restaurant.avgPrepTimeMinutes} min prep</span>
+            <span className="tabular-nums">
+              {estimateDeliveryTiming(null, restaurant.avgPrepTimeMinutes).label} delivery
+            </span>
             <span aria-hidden="true">·</span>
-            <span className="tabular-nums">${Number(restaurant.deliveryFee).toFixed(2)} delivery</span>
+            <span className="tabular-nums">{formatInr(restaurant.deliveryFee)} delivery</span>
             <span aria-hidden="true">·</span>
             <span className={restaurant.isOpen ? 'text-green-700' : 'text-red-700'}>
               {restaurant.isOpen ? 'Open now' : 'Closed'}
@@ -94,7 +97,7 @@ export function MenuView({
                                 {item.name}
                               </h3>
                               <span className="shrink-0 font-mono text-sm font-medium tabular-nums text-zinc-900">
-                                ${Number(item.price).toFixed(2)}
+                                {formatInr(item.price)}
                               </span>
                             </div>
                             <p className="mt-1.5 text-sm leading-relaxed text-zinc-600">

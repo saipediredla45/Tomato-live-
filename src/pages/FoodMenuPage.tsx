@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ShoppingBag } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/http';
+import { formatInr } from '../lib/nearby-booking';
 import { useCart } from '../context/CartContext';
 import { MenuView } from '../components/MenuView';
 import type { RestaurantDetail } from '../types';
@@ -116,7 +117,7 @@ export function FoodMenuPage() {
               <ShoppingBag className="h-4 w-4" aria-hidden="true" />
               View cart ({totalItems})
             </span>
-            <span className="font-mono tabular-nums">${subtotal.toFixed(2)}</span>
+            <span className="font-mono tabular-nums">{formatInr(subtotal)}</span>
           </Link>
         </div>
       )}

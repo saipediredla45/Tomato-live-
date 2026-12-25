@@ -26,6 +26,7 @@ import { UnauthorizedView } from './components/UnauthorizedView';
 import { CartPage } from './pages/CartPage';
 import { FoodMenuPage } from './pages/FoodMenuPage';
 import { LandingPage } from './pages/LandingPage';
+import { NearbyPlaceDetailPage } from './pages/NearbyPlaceDetailPage';
 import { RegisterPage } from './pages/RegisterPage';
 import { RestaurantDetailPage } from './pages/RestaurantDetailPage';
 import { RestaurantListingPage } from './pages/RestaurantListingPage';
@@ -199,6 +200,7 @@ export default function App() {
           label: 'Restaurants',
           match: (p) => p === '/restaurants' || p.startsWith('/restaurants/'),
         },
+        { path: '/assistant', label: 'Assistant', match: (p) => p === '/assistant' },
         { path: '/riders', label: 'Riders', match: (p) => p === '/riders' },
       ];
     }
@@ -450,6 +452,7 @@ export default function App() {
           <Route path="/login" element={<LoginView onNavigate={onNavigate} />} />
           <Route path="/register" element={<RegisterPage />} />
           <Route path="/restaurants" element={<RestaurantListingPage />} />
+          <Route path="/restaurants/place/:placeId" element={<NearbyPlaceDetailPage />} />
           <Route path="/restaurants/:slug" element={<RestaurantDetailPage />} />
           <Route path="/restaurants/:slug/menu" element={<FoodMenuPage />} />
           <Route path="/riders" element={<RidersRoute />} />
@@ -491,14 +494,7 @@ export default function App() {
             }
           />
 
-          <Route
-            path="/assistant"
-            element={
-              <ProtectedRoute allowedRoles={CUSTOMER_OR_ADMIN} onNavigate={onNavigate}>
-                <AiAssistantPage />
-              </ProtectedRoute>
-            }
-          />
+          <Route path="/assistant" element={<AiAssistantPage />} />
 
           <Route
             path="/profile"

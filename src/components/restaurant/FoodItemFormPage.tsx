@@ -101,7 +101,7 @@ export function FoodItemFormPage({
       return;
     }
     if (Number.isNaN(parsedPrice) || parsedPrice <= 0 || parsedPrice > 10000) {
-      setFormError('Price must be greater than $0.00 and at most $10,000.00.');
+      setFormError('Price must be greater than ₹0.00 and at most ₹10,000.00.');
       return;
     }
     if (!Number.isInteger(parsedPrep) || parsedPrep < 1 || parsedPrep > 240) {
@@ -228,7 +228,7 @@ export function FoodItemFormPage({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-medium text-zinc-700">Price ($)</label>
+              <label className="mb-1 block text-xs font-medium text-zinc-700">Price (₹)</label>
               <input
                 type="number"
                 required

@@ -1,5 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react';
 import { Check, Pencil, Plus, Search, Trash2, UtensilsCrossed, X } from 'lucide-react';
+import { formatInr } from '../../lib/nearby-booking';
 import type { MenuCategory, MenuItem } from '../../types';
 
 interface FoodMenuPageProps {
@@ -425,7 +426,7 @@ export function FoodMenuPage({
                         </td>
                         <td className="px-5 py-3 text-xs text-zinc-700">{item.category}</td>
                         <td className="px-5 py-3 text-right font-mono text-xs font-medium tabular-nums text-zinc-900">
-                          ${Number(item.price).toFixed(2)}
+                          {formatInr(item.price)}
                         </td>
                         <td className="px-5 py-3 text-right font-mono text-xs tabular-nums text-zinc-600">
                           {item.preparationTimeMinutes} min

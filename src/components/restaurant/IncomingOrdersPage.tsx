@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
+import { formatInr } from '../../lib/nearby-booking';
 import type { RestaurantDashboardOrder } from '../../types';
 
 interface IncomingOrdersPageProps {
@@ -136,7 +137,7 @@ export function IncomingOrdersPage({
                       {STATUS_LABELS[order.status] || order.status.replaceAll('_', ' ')}
                     </td>
                     <td className="px-5 py-3.5 text-right font-mono text-xs font-medium tabular-nums text-zinc-900">
-                      ${Number(order.totalAmount).toFixed(2)}
+                      {formatInr(order.totalAmount)}
                     </td>
                     <td className="px-5 py-3.5 text-right">
                       <div className="inline-flex items-center justify-end gap-2">

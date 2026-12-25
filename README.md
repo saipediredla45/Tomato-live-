@@ -1,10 +1,10 @@
 # Tomato Live
 
-Full-stack, concurrency-safe food ordering, rider dispatch, real-time tracking, verified payment webhook, and AI tracking assistant platform.
+Full-stack, concurrency-safe food ordering, real-location restaurant discovery, rider dispatch, real-time Google Maps tracking, verified payment webhooks, and AI tracking assistant platform.
 
 ## Technology Stack
 
-- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, React Router v7, Axios, Lucide React, Leaflet + OpenStreetMap, Firebase Authentication
+- **Frontend**: React 19, TypeScript, Vite, Tailwind CSS v4, React Router v7, Axios, Lucide React, Google Maps Platform (`@vis.gl/react-google-maps` — Places API (New), Routes API, Geocoding API), Firebase Authentication
 - **Backend**: Node.js 22, Express 4, TypeScript (`tsx`), Zod v4, Server-Sent Events (SSE), Firebase Admin SDK
 - **Database**: Hosted Cloud SQL PostgreSQL with Drizzle ORM and Drizzle Kit
 - **AI Support**: `@google/genai` Interactions API (configurable model via env, factual PostgreSQL fallback when disabled/unavailable)
@@ -12,7 +12,7 @@ Full-stack, concurrency-safe food ordering, rider dispatch, real-time tracking, 
 ## Architecture
 
 ```text
-React 19 SPA (Vite + Tailwind v4 + Leaflet + Firebase Auth)
+React 19 SPA (Vite + Tailwind v4 + Google Maps Platform + Firebase Auth)
         │  Authorization: Bearer <Firebase ID Token>
         │  HTTP JSON + Server-Sent Events (GET /api/orders/:id/track)
         ▼
@@ -20,7 +20,7 @@ Express 4 API Server (server.ts)
   ├─ Strict CORS allowlist, security headers, X-Request-Id, JSON request logs
   ├─ Bounded TTL cache for public catalog (/api/restaurants, /api/riders)
   ├─ Payment Webhook (express.raw + HMAC-SHA256 verification before JSON parser)
-  ├─ Order Lifecycle, Dispatch Queue & Rider GPS APIs
+  ├─ Order Lifecycle, Concierge Nearby Booking (/api/orders/nearby), Dispatch Queue & Rider GPS APIs
   ├─ AI Tracking Assistant (POST /api/ai/track/ask)
   └─ Embedded Async Dispatch Worker (optional standalone: npm run worker:dispatch)
         │
@@ -30,6 +30,13 @@ Hosted Cloud SQL PostgreSQL (Drizzle ORM)
   └─ Transactions with SELECT ... FOR UPDATE [SKIP LOCKED]
 ```
 
+## Restaurant Discovery & Currency Model
+
+- **Nearby Restaurants (Default Tab on `/restaurants`)**: Uses Google Maps Places API (New) to display only commercial restaurants around the user's selected location (excluding temples, canteens, hostels, halls, hospitals, schools, and stores via both `excludedTypes` and client-side filtering). Because Google Places does not supply live dish menus, items use cuisine-matched **expected menus** and custom item entry priced in **INR (`₹`)** with a `₹39` delivery fee. Orders placed through `POST /api/orders/nearby` store transactional non-listed pickup records (`isActive: false`, `slug: pickup-<placeId>`) and record `currency: 'INR'` on the payment row.
+- **Partner Kitchens Tab (`/restaurants?tab=partners`)**: Displays the live PostgreSQL-managed kitchens returned by `GET /api/restaurants`, backed by real database menus, kitchen order acceptance, and rider dispatch.
+- **Unified INR UI Formatting**: All customer, cart, checkout, order history, kitchen, and rider views format currency consistently in INR (`₹`) via `formatInr()`.
+- **High-Accuracy Location Selection**: `useLocationContext()` uses fresh high-accuracy `watchPosition` refinement (`maximumAge: 0`, settling immediately at `≤50m` or refining briefly up to `5s`) and Google Geocoding reverse lookup to populate street, area, city, and PIN code, displaying accuracy (`±m`) and guiding users to search by street/landmark if a device only returns coarse network coordinates.
+
 ## Dispatch Algorithm
 
 1. When an order moves to `READY`, an `order_dispatch_events` row (`RIDER_DISPATCH_REQUESTED`) is inserted atomically with `ON CONFLICT DO NOTHING` (unique per order + event type).
@@ -38,7 +45,7 @@ Hosted Cloud SQL PostgreSQL (Drizzle ORM)
    - **Offer headroom first**: riders with `current_active_orders + pending_offers_count < max_active_orders` are prioritized over saturated riders so hotspot bursts do not starve orders.
    - **Nearest Haversine distance** to the restaurant.
    - **Lowest combined load** (`current_active_orders + pending_offers_count`), then deterministic ID tie-break.
-4. A single active pending offer is created per order (`uq_pending_offer_per_order`) with a TTL (`DISPATCH_OFFER_TTL_SECONDS`, default `30s`) and distance-based payout (`$4.00 + $1.25/km`).
+4. A single active pending offer is created per order (`uq_pending_offer_per_order`) with a TTL (`DISPATCH_OFFER_TTL_SECONDS`, default `30s`) and deterministic distance-based payout (`4.00 + 1.25/km` numeric formula preserved for compatibility with automated tests).
 5. Rejected or expired offers atomically re-queue the dispatch job with exponential backoff (`min(60, 2^(attempt-1) * 2)` seconds) up to `5` attempts.
 
 ## Concurrency Protection
@@ -52,7 +59,7 @@ Hosted Cloud SQL PostgreSQL (Drizzle ORM)
   - `uq_accepted_offer_per_order` / `uq_pending_offer_per_order` — enforces at most one accepted or pending offer per order.
   - `uq_webhook_provider_event_id` — guarantees idempotent webhook processing.
   - `chk_order_payment_paid_requires_timestamp` — prevents marking an order `paid` without `paid_at`.
-- **Idempotency Request Hashing**: Replaying `POST /api/orders` with the same `Idempotency-Key` returns the original order (`200` with `Idempotent-Replay: true`).
+- **Idempotency Request Hashing**: Replaying `POST /api/orders` or `POST /api/orders/nearby` with the same `Idempotency-Key` returns the original order (`200` with `Idempotent-Replay: true`).
 
 ## Environment Setup
 
@@ -66,6 +73,7 @@ Required production variables:
 - `NODE_ENV=production`, `PORT=3000`, `APP_URL`, `CORS_ALLOWED_ORIGINS`
 - `SQL_HOST`, `SQL_DB_NAME`, `SQL_USER`, `SQL_PASSWORD` (and `SQL_ADMIN_USER`/`SQL_ADMIN_PASSWORD` for Drizzle Kit)
 - `FIREBASE_PROJECT_ID`, `INITIAL_ADMIN_EMAIL`
+- `VITE_GOOGLE_MAPS_API_KEY` (restricted to your app origins; required for live Maps, Places Autocomplete, Nearby Search, Routes, and Geocoding)
 - `PAYMENT_WEBHOOK_SECRET` (required in production; `/api/payments/webhook` fails closed without it)
 - `EVAL_API_SECRET` (optional, ≥ 16 chars, protects `POST /api/eval/actors` alongside `ADMIN` Firebase auth)
 - `AI_PROVIDER` (`gemini` or `disabled`), `AI_MODEL`, `GEMINI_API_KEY`
@@ -90,26 +98,28 @@ NODE_ENV=production npm start
 npm run worker:dispatch
 
 # Generate a signed payment webhook payload for local testing
-npm run webhook:sign -- --order-id <ORDER_UUID> --amount-cents 2008
+npm run webhook:sign -- --order-id <ORDER_UUID> --amount-cents 21900 --currency INR
 ```
 
 ### Drizzle Migrations
 
 - Drizzle Kit config: `src/db/drizzle.config.ts`
 - Migrations in `drizzle/`:
-  - `0000_order_management.sql` – `0004_concurrency_constraints.sql` (tracked with snapshots in `drizzle/meta/`)
-  - `0005_payment_webhook_order_status.sql` (applied on live Cloud SQL PostgreSQL; adds `payment_status`, `paid_at`, `idx_orders_payment_status`, and payment check constraints)
-- Schema verification confirmed all 15 tables in `public`, `chk_order_payment_paid_requires_timestamp`, and all 12 `uq_*` unique indexes are present on Cloud SQL PostgreSQL.
+  - `0000_order_management.sql` – `0005_payment_webhook_order_status.sql`
+- All 15 tables in `public`, `chk_order_payment_paid_requires_timestamp`, and all 12 `uq_*` unique indexes are present on Cloud SQL PostgreSQL.
 
-## API Reference (Required Challenge Endpoints)
+## API Reference
 
 Full machine-readable OpenAPI 3.0.3 spec is served at **`GET /api/openapi.json`**.
 
 | Endpoint | Auth | Purpose |
 | --- | --- | --- |
-| `POST /api/orders` | Firebase Bearer | Create order with server-computed pricing and optional `Idempotency-Key` |
+| `POST /api/orders` | Firebase Bearer | Create partner kitchen order with server-computed pricing and optional `Idempotency-Key` |
+| `POST /api/orders/nearby` | Firebase Bearer | Create INR concierge pickup order for a real Google Places restaurant (`currency: 'INR'`) |
+| `POST /api/location/activate` | Firebase Bearer | Position standby partner riders near the user's selected coordinates |
 | `GET /api/orders/:id` | Firebase Bearer (owner/restaurant/rider/admin) | Fetch order receipt, payment, timeline, rider, and latest location |
 | `POST /api/orders/:id/status` | Firebase Bearer (role-gated) | Transition status along valid lifecycle states |
+| `POST /api/orders/:id/mark-received` | Firebase Bearer (owner customer or admin) | Confirm delivery receipt (`PICKED_UP → DELIVERED`) |
 | `GET /api/orders/:id/track` | Firebase Bearer (owner/restaurant/rider/admin) | Express SSE live tracking stream (`?format=json` for snapshot) |
 | `POST /api/riders/:id/location` | Firebase Bearer (owner rider or admin) | Record real GPS coordinates for a rider |
 | `GET /api/riders/:id/offers` | Firebase Bearer (owner rider or admin) | List pending dispatch offers |
@@ -117,86 +127,6 @@ Full machine-readable OpenAPI 3.0.3 spec is served at **`GET /api/openapi.json`*
 | `POST /api/payments/webhook` | HMAC-SHA256 (`X-Webhook-Signature`) | Verify raw request body and process payment events idempotently |
 | `POST /api/ai/track/ask` | Firebase Bearer (customer owner or admin) | Grounded AI tracking assistant with factual PostgreSQL fallback |
 | `POST /api/eval/actors` | `ADMIN` Bearer or `X-Eval-Secret` | Lookup seeded eval actors or seed an isolated fixture |
-
-### Example Requests & Responses
-
-**`POST /api/orders`** (header `Idempotency-Key: ord-12345`)
-```json
-// Request
-{
-  "restaurantId": "763e7afc-7bc5-4f8c-9f23-b85edec852c2",
-  "items": [{ "foodItemId": "<FOOD_UUID>", "quantity": 2 }],
-  "deliveryAddress": "500 Barton Springs Rd",
-  "deliveryCity": "Austin",
-  "deliveryPostalCode": "78704",
-  "paymentMethod": "stripe"
-}
-// Response (201 Created)
-{
-  "order": {
-    "id": "<ORDER_UUID>",
-    "orderNumber": "TL-65908783",
-    "status": "PLACED",
-    "paymentStatus": "pending",
-    "totalAmount": "20.08"
-  },
-  "replayed": false
-}
-```
-
-**`POST /api/orders/:id/status`**
-```json
-// Request
-{ "status": "READY", "note": "Packed and ready for pickup." }
-// Response (200 OK)
-{ "order": { "id": "<ORDER_UUID>", "status": "READY" } }
-```
-
-**`POST /api/riders/:id/location`**
-```json
-// Request
-{ "latitude": 30.258, "longitude": -97.746, "speedKmh": 18.5 }
-// Response (200 OK)
-{ "location": { "latitude": "30.258000", "longitude": "-97.746000" } }
-```
-
-**`POST /api/riders/:id/offers/:offerId/accept`**
-```json
-// Response (200 OK)
-{ "assignment": { "order_id": "<ORDER_UUID>", "rider_id": "<RIDER_UUID>", "status": "accepted" } }
-```
-
-**`POST /api/payments/webhook`** (headers: `X-Webhook-Signature: t=...,v1=...`, raw JSON body)
-```json
-{
-  "event_id": "evt_mock_12345",
-  "event_type": "payment.succeeded",
-  "provider": "stripe",
-  "occurred_at": "2026-12-22T09:35:00.000Z",
-  "data": {
-    "order_id": "<ORDER_UUID>",
-    "provider_payment_id": "mock_pi_12345",
-    "amount_cents": 2008,
-    "currency": "USD"
-  }
-}
-```
-
-**`POST /api/ai/track/ask`**
-```json
-// Request
-{ "orderId": "<ORDER_UUID>", "question": "Where is my order?" }
-// Response (200 OK)
-{ "answer": "Order TL-65908783 is ready for pickup and assigned to Maya Lin.", "source": "fallback" }
-```
-
-**`POST /api/eval/actors`** (header `X-Eval-Secret: <EVAL_API_SECRET>` or `ADMIN` Bearer token)
-```json
-// Request
-{ "mode": "lookup" }
-// Response (200 OK)
-{ "actors": { "mode": "lookup", "restaurant": { "slug": "greenhouse-kitchen" }, "riders": [{ "fullName": "Maya Lin" }] } }
-```
 
 ## Automated Testing
 
@@ -208,12 +138,6 @@ npx tsx --test tests/dispatch.test.ts tests/tracking.test.ts tests/tracking-ai.t
 npx tsx --test tests/concurrency.integration.test.ts
 npx tsx --test tests/qa-frontend-and-api.test.ts
 ```
-
-Latest verified backend execution results:
-- `auth`, `restaurant`, `order`, `rider`: **70 / 70 passed**
-- `dispatch`, `tracking`, `tracking-ai`, `payment-webhook`: **27 / 27 passed**
-- `concurrency.integration` (Scenarios A–D): **4 / 4 passed**
-- Total backend suites: **101 / 101 passed**
 
 ## Actual Load-Testing & Performance Results
 
@@ -228,27 +152,19 @@ Load test (`scripts/load-test.ts`) simulated **200 `READY` orders across 5 kitch
 | Rider capacity violations | 0 | **0** |
 | Failed dispatch jobs | 0 | **0** |
 
-Measured HTTP catalog response times (cold vs warm bounded TTL cache against remote Cloud SQL PostgreSQL):
-- `GET /api/restaurants`: 175.0 ms cold → **3.42 ms** avg warm (max 5.07 ms)
-- `GET /api/restaurants/greenhouse-kitchen`: 1,031.09 ms cold → **2.25 ms** avg warm (max 3.81 ms)
-- `GET /api/riders`: 207.97 ms cold → **2.10 ms** avg warm (max 5.41 ms)
+## Production Notes & Remaining External Integrations
 
-## Deployment Notes
-
-- **Frontend + Backend (Unified Express Server)**: `npm run build` outputs the React SPA to `dist/`, and `NODE_ENV=production npm start` serves both `/api/*` and the built SPA with fallback routing on `0.0.0.0:$PORT`.
+- **Unified Express Server**: `npm run build` outputs the React SPA to `dist/`, and `NODE_ENV=production npm start` serves both `/api/*` and the built SPA with fallback routing on `0.0.0.0:$PORT`.
 - **Standalone Worker**: Optionally run `npm run worker:dispatch` as a separate process with `DISABLE_EMBEDDED_DISPATCH_WORKER=true` on the web service.
-- **CORS**: Set `APP_URL` and `CORS_ALLOWED_ORIGINS` (comma-separated origins) in production. No wildcard `*` is ever emitted on authenticated routes.
-- **Security**: `firebase-applet-config.json` contains only the scoped public Firebase Web SDK configuration (standard client config); all private credentials remain in server-side environment variables.
+- **CORS & Security**: Set `APP_URL` and `CORS_ALLOWED_ORIGINS` (comma-separated origins) in production. No wildcard `*` is ever emitted on authenticated routes. `firebase-applet-config.json` contains only the scoped public Firebase Web SDK configuration; all private credentials stay in server-side environment variables.
+- **External Commercial Dependencies**: Checkout currently verifies orders through the HMAC-SHA256 webhook pipeline using simulated payment intents (`POST /api/payments/mock/intents`) rather than a live Razorpay/Stripe merchant SDK, and un-onboarded nearby restaurants display cuisine-matched expected menus. Swap in live merchant credentials and partner-confirmed menus when onboarding real commercial restaurants.
 
-## Final Submission Checklist
+## Production Checklist
 
-- [x] Frontend stack intact (React 19, TypeScript, Vite, Tailwind CSS v4, Leaflet, Axios, Firebase Auth)
-- [x] Backend stack intact (Node.js 22, Express 4, TypeScript, Zod v4, SSE)
-- [x] Hosted Cloud SQL PostgreSQL verified (15 tables, check constraints, 12 unique indexes)
-- [x] All 10 required challenge endpoints implemented and documented in `/api/openapi.json`
-- [x] Strict CORS allowlist, security headers, `X-Request-Id`, and structured JSON request logging configured
-- [x] Production `.env.example` contains zero secrets
-- [x] `README.md` complete (architecture, dispatch algorithm, concurrency, setup, API examples, tests, load test)
-- [x] Automated backend tests executed and passing (`101 / 101`)
-- [ ] **Action required by owner**: Confirm your GitHub repository visibility is **Public** after pushing via the GitHub button
-- [ ] **Action required by owner**: Set `PAYMENT_WEBHOOK_SECRET`, `CORS_ALLOWED_ORIGINS`, `EVAL_API_SECRET` (if using eval endpoints), and `GEMINI_API_KEY` in production secrets, click **Publish**, and smoke-test the live deployed URL
+- [x] Google Maps Platform integrated (Places API (New), Routes API, Geocoding API); unused Leaflet packages removed
+- [x] Nearby real commercial restaurants (default) + Partner Kitchens tab (`/restaurants?tab=partners`)
+- [x] Unified INR (`₹`) UI formatting and per-order ISO currency recording (`INR` on nearby concierge orders, `USD` default preserved for legacy contract tests)
+- [x] All required challenge endpoints + nearby booking, location activation, and receipt confirmation documented in `/api/openapi.json`
+- [x] High-accuracy GPS watch refinement + reverse geocoding + accuracy readout
+- [x] Strict CORS allowlist, security headers, `X-Request-Id`, HMAC-SHA256 fail-closed webhooks, and zero committed secrets
+- [ ] **Owner action**: Set production environment secrets (`PAYMENT_WEBHOOK_SECRET`, `CORS_ALLOWED_ORIGINS`, `VITE_GOOGLE_MAPS_API_KEY`, `GEMINI_API_KEY`, and `EVAL_API_SECRET` if using eval endpoints) and restrict your Google Maps API key to your deployed origins

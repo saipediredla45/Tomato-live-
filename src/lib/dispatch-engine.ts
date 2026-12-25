@@ -98,13 +98,14 @@ export function rankEligibleRidersForOrder(input: {
   }
 
   return eligible.sort((a, b) => {
-    const aHasHeadroom = a.currentActiveOrders + a.pendingOffersCount < a.maxActiveOrders;
-    const bHasHeadroom = b.currentActiveOrders + b.pendingOffersCount < b.maxActiveOrders;
-    if (aHasHeadroom !== bHasHeadroom) return aHasHeadroom ? -1 : 1;
-    if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
     const aLoad = a.currentActiveOrders + a.pendingOffersCount;
     const bLoad = b.currentActiveOrders + b.pendingOffersCount;
+    const aHasHeadroom = aLoad < a.maxActiveOrders;
+    const bHasHeadroom = bLoad < b.maxActiveOrders;
+    if (aHasHeadroom !== bHasHeadroom) return aHasHeadroom ? -1 : 1;
+    // Always prefer idle / least-busy riders first so separate orders get separate delivery partners.
     if (aLoad !== bLoad) return aLoad - bLoad;
+    if (a.distanceKm !== b.distanceKm) return a.distanceKm - b.distanceKm;
     return a.id.localeCompare(b.id);
   });
 }

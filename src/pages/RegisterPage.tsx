@@ -14,8 +14,8 @@ export function RegisterPage() {
   const [fullName, setFullName] = useState('');
   const [phoneNumber, setPhoneNumber] = useState('');
   const [addressLine, setAddressLine] = useState('');
-  const [city, setCity] = useState('Austin');
-  const [postalCode, setPostalCode] = useState('78701');
+  const [city, setCity] = useState('');
+  const [postalCode, setPostalCode] = useState('');
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -24,8 +24,8 @@ export function RegisterPage() {
       setFullName(user.fullName || '');
       setPhoneNumber(user.phoneNumber || '');
       setAddressLine(customerProfile?.defaultAddressLine || '');
-      setCity(customerProfile?.defaultCity || 'Austin');
-      setPostalCode(customerProfile?.defaultPostalCode || '78701');
+      setCity(customerProfile?.defaultCity || '');
+      setPostalCode(customerProfile?.defaultPostalCode || '');
       setStep('profile');
     }
   }, [loading, user, customerProfile]);

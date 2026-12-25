@@ -14,16 +14,61 @@ import {
 } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/http';
 import { useToast } from '../context/ToastContext';
+import { formatInr } from '../lib/nearby-booking';
 import type { OrderDetail } from '../types';
 
-const STAGES = ['PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED'] as const;
+const DISPLAY_STAGES = [
+  'PLACED',
+  'ACCEPTED',
+  'READY',
+  'PICKED_UP',
+  'ARRIVED',
+  'DELIVERED',
+] as const;
+
+const STAGE_LABELS: Record<(typeof DISPLAY_STAGES)[number], string> = {
+  PLACED: 'Order Placed',
+  ACCEPTED: 'Kitchen Accepted',
+  READY: 'Ready for Pickup',
+  PICKED_UP: 'Out for Delivery',
+  ARRIVED: 'Arrived at your location',
+  DELIVERED: 'Delivered',
+};
+
+function findArrivalEvent(order: OrderDetail) {
+  return [...order.history]
+    .reverse()
+    .find((h) => h.note?.toLowerCase().includes('arrived at your location'));
+}
+
+function hasArrivedAtLocation(order: OrderDetail): boolean {
+  if (order.status === 'DELIVERED') return true;
+  return order.status === 'PICKED_UP' && Boolean(findArrivalEvent(order));
+}
+
+function getDisplayStageIndex(order: OrderDetail): number {
+  switch (order.status) {
+    case 'PLACED':
+      return 0;
+    case 'ACCEPTED':
+      return 1;
+    case 'READY':
+      return 2;
+    case 'PICKED_UP':
+      return hasArrivedAtLocation(order) ? 4 : 3;
+    case 'DELIVERED':
+      return 5;
+    default:
+      return -1;
+  }
+}
 
 function formatPaymentProvider(provider?: string | null): string {
   switch (provider) {
     case 'stripe':
-      return 'Credit / Debit Card (Stripe)';
+      return 'Credit / Debit Card';
     case 'razorpay':
-      return 'UPI / Online (Razorpay)';
+      return 'UPI / Online';
     case 'cash_on_delivery':
       return 'Cash on Delivery';
     case 'mock':
@@ -48,6 +93,7 @@ export function OrderDetailPage() {
   const [error, setError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [confirmingPayment, setConfirmingPayment] = useState(false);
+  const [markingReceived, setMarkingReceived] = useState(false);
 
   const loadDetail = useCallback(
     async (silent = false) => {
@@ -77,12 +123,11 @@ export function OrderDetailPage() {
     void loadDetail(Boolean(matchingInitial));
   }, [loadDetail, matchingInitial]);
 
-  // Poll rapidly (1.5s) while waiting for rider assignment, then every 4s while active.
+  // Poll rapidly (1.5s) while waiting for rider assignment, then every 3s until delivered/cancelled.
   useEffect(() => {
     if (!order) return;
     if (order.status === 'DELIVERED' || order.status === 'CANCELLED') return;
-    if (order.rider && order.status === 'PICKED_UP') return;
-    const intervalMs = !order.rider ? 1500 : 4000;
+    const intervalMs = !order.rider ? 1500 : 3000;
     const timer = window.setInterval(() => {
       void loadDetail(true);
     }, intervalMs);
@@ -130,6 +175,22 @@ export function OrderDetailPage() {
     }
   };
 
+  const handleMarkReceived = async () => {
+    if (!order) return;
+    setMarkingReceived(true);
+    try {
+      const res = await apiClient.post<{ order: OrderDetail }>(
+        `/api/orders/${encodeURIComponent(order.id)}/mark-received`,
+      );
+      setOrder(res.data.order);
+      showToast(`Order ${order.orderNumber} marked as received. Enjoy your meal!`, 'success');
+    } catch (err) {
+      showToast(getApiErrorMessage(err, 'Could not confirm order delivery.'), 'error');
+    } finally {
+      setMarkingReceived(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="space-y-6" aria-busy="true">
@@ -154,7 +215,9 @@ export function OrderDetailPage() {
     );
   }
 
-  const stageIndex = STAGES.indexOf(order.status as (typeof STAGES)[number]);
+  const arrivalEvent = findArrivalEvent(order);
+  const arrivedNow = order.status === 'PICKED_UP' && Boolean(arrivalEvent);
+  const stageIndex = getDisplayStageIndex(order);
   const canCancel = order.status === 'PLACED';
   const paymentStatusLabel = order.paymentStatus || order.payment?.status || 'pending';
   const isCashOnDelivery = order.payment?.provider === 'cash_on_delivery';
@@ -184,7 +247,7 @@ export function OrderDetailPage() {
               Complete payment to confirm your order
             </p>
             <p className="text-xs text-amber-800">
-              Your order {order.orderNumber} (${Number(order.totalAmount).toFixed(2)} via{' '}
+              Your order {order.orderNumber} ({formatInr(order.totalAmount)} via{' '}
               {formatPaymentProvider(order.payment?.provider)}) is awaiting verification before a
               delivery partner is assigned.
             </p>
@@ -202,23 +265,25 @@ export function OrderDetailPage() {
             )}
             {confirmingPayment
               ? 'Confirming...'
-              : `Confirm & pay $${Number(order.totalAmount).toFixed(2)}`}
+              : `Confirm & pay ${formatInr(order.totalAmount)}`}
           </button>
         </div>
       )}
 
-      {!needsOnlinePayment && isConfirmed && (
-        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50 p-5">
+      {order.status === 'DELIVERED' && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50 p-5"
+        >
           <div className="flex items-start gap-3">
             <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />
             <div>
               <p className="text-sm font-semibold text-emerald-950">
-                Order {order.orderNumber} confirmed
+                Delivered — Enjoy your meal!
               </p>
               <p className="mt-0.5 text-xs text-emerald-800">
-                {order.rider
-                  ? `${order.rider.fullName} (${order.rider.vehicleType}) has been assigned to deliver your order.`
-                  : 'We are finding the nearest available delivery partner for your order.'}
+                {order.orderNumber} was delivered to {order.deliveryAddress}, {order.deliveryCity}
+                {order.rider ? ` by ${order.rider.fullName}` : ''}. Thanks for ordering with Tomato Live!
               </p>
             </div>
           </div>
@@ -227,8 +292,91 @@ export function OrderDetailPage() {
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
           >
             <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-            Track live
+            View delivery route
           </Link>
+        </div>
+      )}
+
+      {arrivedNow && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-300 bg-emerald-50 p-5 shadow-sm"
+        >
+          <div className="flex items-start gap-3">
+            <span className="relative mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center">
+              <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-emerald-400 opacity-60" />
+              <CheckCircle2 className="relative h-5 w-5 text-emerald-600" aria-hidden="true" />
+            </span>
+            <div>
+              <p className="text-sm font-semibold text-emerald-950">
+                Arrived at your location
+              </p>
+              <p className="mt-0.5 text-xs text-emerald-800">
+                {order.rider ? order.rider.fullName : 'Your delivery partner'} is at your doorstep.
+                This order will automatically update to Delivered shortly.
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              to={`/orders/${order.id}/track`}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+            >
+              <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+              Track live
+            </Link>
+            <button
+              type="button"
+              disabled={markingReceived}
+              onClick={() => void handleMarkReceived()}
+              className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-800 underline underline-offset-2 transition-colors hover:text-emerald-950 disabled:opacity-60"
+            >
+              {markingReceived && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+              {markingReceived ? 'Updating...' : 'Already received?'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!needsOnlinePayment && isConfirmed && order.status !== 'DELIVERED' && !arrivedNow && (
+        <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50 p-5">
+          <div className="flex items-start gap-3">
+            <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-semibold text-emerald-950">
+                {order.status === 'PICKED_UP'
+                  ? `Order ${order.orderNumber} is on the way to you`
+                  : `Order ${order.orderNumber} confirmed`}
+              </p>
+              <p className="mt-0.5 text-xs text-emerald-800">
+                {order.rider
+                  ? order.status === 'PICKED_UP'
+                    ? `${order.rider.fullName} (${order.rider.vehicleType}) is heading to ${order.deliveryAddress}.`
+                    : `${order.rider.fullName} (${order.rider.vehicleType}) has been assigned to deliver your order.`
+                  : 'We are finding the nearest available delivery partner for your order.'}
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <Link
+              to={`/orders/${order.id}/track`}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
+            >
+              <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+              Track live
+            </Link>
+            {order.status === 'PICKED_UP' && (
+              <button
+                type="button"
+                disabled={markingReceived}
+                onClick={() => void handleMarkReceived()}
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-emerald-800 underline underline-offset-2 transition-colors hover:text-emerald-950 disabled:opacity-60"
+              >
+                {markingReceived && <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />}
+                {markingReceived ? 'Updating...' : 'Already received?'}
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -296,11 +444,11 @@ export function OrderDetailPage() {
                       {item.quantity}x {item.itemNameSnapshot}
                     </p>
                     <p className="font-mono text-xs tabular-nums text-slate-500">
-                      ${Number(item.unitPriceSnapshot).toFixed(2)} each
+                      {formatInr(item.unitPriceSnapshot)} each
                     </p>
                   </div>
                   <span className="font-mono font-semibold tabular-nums text-[#101828]">
-                    ${Number(item.lineTotal).toFixed(2)}
+                    {formatInr(item.lineTotal)}
                   </span>
                 </li>
               ))}
@@ -310,24 +458,30 @@ export function OrderDetailPage() {
               <div className="flex justify-between text-slate-600">
                 <dt>Subtotal</dt>
                 <dd className="font-mono tabular-nums text-[#101828]">
-                  ${Number(order.subtotalAmount).toFixed(2)}
+                  {formatInr(order.subtotalAmount)}
                 </dd>
               </div>
               <div className="flex justify-between text-slate-600">
                 <dt>Delivery fee</dt>
                 <dd className="font-mono tabular-nums text-[#101828]">
-                  ${Number(order.deliveryFee).toFixed(2)}
+                  {formatInr(order.deliveryFee)}
                 </dd>
               </div>
               <div className="flex justify-between text-slate-600">
-                <dt>Tax</dt>
+                <dt>Platform fee</dt>
+                <dd className="font-mono tabular-nums text-emerald-700">
+                  {formatInr(0)} <span className="font-sans text-xs">(Waived)</span>
+                </dd>
+              </div>
+              <div className="flex justify-between text-slate-600">
+                <dt>Taxes &amp; GST (8.25%)</dt>
                 <dd className="font-mono tabular-nums text-[#101828]">
-                  ${Number(order.taxAmount).toFixed(2)}
+                  {formatInr(order.taxAmount)}
                 </dd>
               </div>
               <div className="flex justify-between border-t border-slate-200 pt-3 text-base font-semibold text-[#101828]">
-                <dt>Total</dt>
-                <dd className="font-mono tabular-nums">${Number(order.totalAmount).toFixed(2)}</dd>
+                <dt>Grand total</dt>
+                <dd className="font-mono tabular-nums">{formatInr(order.totalAmount)}</dd>
               </div>
             </dl>
           </section>
@@ -411,15 +565,31 @@ export function OrderDetailPage() {
               </div>
             ) : (
               <ol className="mt-4 space-y-4">
-                {STAGES.map((stage, idx) => {
+                {DISPLAY_STAGES.map((stage, idx) => {
                   const done = stageIndex >= idx;
-                  const note = [...order.history].reverse().find((h) => h.toStatus === stage);
+                  const isCurrent = stageIndex === idx;
+                  const note =
+                    stage === 'ARRIVED'
+                      ? arrivalEvent
+                      : stage === 'PICKED_UP'
+                        ? [...order.history]
+                            .reverse()
+                            .find(
+                              (h) =>
+                                h.toStatus === 'PICKED_UP' &&
+                                !h.note?.toLowerCase().includes('arrived at your location'),
+                            )
+                        : [...order.history].reverse().find((h) => h.toStatus === stage);
                   return (
                     <li key={stage} className="flex items-start gap-3 text-sm">
                       {done ? (
                         <CheckCircle2
                           className={`mt-0.5 h-4 w-4 shrink-0 ${
-                            stageIndex === idx ? 'text-[#E53935]' : 'text-emerald-600'
+                            isCurrent && stage !== 'DELIVERED'
+                              ? stage === 'ARRIVED'
+                                ? 'text-emerald-600'
+                                : 'text-[#E53935]'
+                              : 'text-emerald-600'
                           }`}
                           aria-hidden="true"
                         />
@@ -428,7 +598,7 @@ export function OrderDetailPage() {
                       )}
                       <div className="flex-1">
                         <p className={`font-medium ${done ? 'text-[#101828]' : 'text-slate-400'}`}>
-                          {stage.replace('_', ' ')}
+                          {STAGE_LABELS[stage]}
                         </p>
                         {note?.note && <p className="mt-0.5 text-xs text-slate-500">{note.note}</p>}
                       </div>

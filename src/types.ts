@@ -55,6 +55,10 @@ export interface RestaurantSummary {
   isOpen: boolean;
   avgPrepTimeMinutes: number;
   deliveryFee: string;
+  latitude?: string;
+  longitude?: string;
+  itemCount?: number;
+  sampleItems?: string[];
 }
 
 export interface ManagedRestaurant extends RestaurantSummary {
@@ -136,6 +140,25 @@ export interface RestaurantDetail extends RestaurantSummary {
   menu: MenuItem[];
 }
 
+export interface NearbyPlaceDetails {
+  placeId: string;
+  name: string;
+  addressLine: string;
+  city: string;
+  postalCode: string;
+  latitude: number;
+  longitude: number;
+  cuisine: string;
+  rating: number | null;
+  ratingCount: number | null;
+  isOpenNow: boolean | null;
+  distanceKm: number;
+  googleMapsUri: string;
+  websiteUri?: string | null;
+  photoUrl: string | null;
+  photoUrls?: string[];
+}
+
 export interface CartItem {
   foodItemId: string;
   name: string;
@@ -144,6 +167,20 @@ export interface CartItem {
   restaurantId: string;
   restaurantName: string;
   deliveryFee: number;
+  kind?: 'partner' | 'nearby';
+  notes?: string;
+  nearbyPlace?: {
+    placeId: string;
+    name: string;
+    addressLine: string;
+    city: string;
+    postalCode: string;
+    latitude: number;
+    longitude: number;
+    cuisine: string;
+    imageUrl?: string;
+    googleMapsUri?: string;
+  };
 }
 
 export interface CustomerProfileData {

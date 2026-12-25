@@ -1496,32 +1496,66 @@ export async function listRestaurants(filters: { cuisine?: string; q?: string; c
         isOpen: restaurants.isOpen,
         avgPrepTimeMinutes: restaurants.avgPrepTimeMinutes,
         deliveryFee: restaurants.deliveryFee,
+        latitude: restaurants.latitude,
+        longitude: restaurants.longitude,
       })
       .from(restaurants)
       .where(eq(restaurants.isActive, true))
       .orderBy(asc(restaurants.name));
 
+    const menuStats = new Map<string, { count: number; names: string[] }>();
+    if (rows.length > 0) {
+      const ids = rows.map((row) => row.id);
+      const items = await db
+        .select({
+          restaurantId: foodItems.restaurantId,
+          name: foodItems.name,
+        })
+        .from(foodItems)
+        .where(and(inArray(foodItems.restaurantId, ids), eq(foodItems.isAvailable, true)))
+        .orderBy(asc(foodItems.displayOrder), asc(foodItems.name));
+
+      for (const item of items) {
+        const entry = menuStats.get(item.restaurantId) ?? { count: 0, names: [] };
+        entry.count += 1;
+        if (entry.names.length < 3) {
+          entry.names.push(item.name);
+        }
+        menuStats.set(item.restaurantId, entry);
+      }
+    }
+
     const cuisine = filters.cuisine?.trim().toLowerCase();
     const city = filters.city?.trim().toLowerCase();
     const query = filters.q?.trim().toLowerCase();
 
-    return rows.filter((row) => {
-      if (cuisine && cuisine !== 'all' && row.cuisine.toLowerCase() !== cuisine) {
-        return false;
-      }
-      if (city && row.city.toLowerCase() !== city) {
-        return false;
-      }
-      if (
-        query &&
-        !row.name.toLowerCase().includes(query) &&
-        !row.cuisine.toLowerCase().includes(query) &&
-        !row.description.toLowerCase().includes(query)
-      ) {
-        return false;
-      }
-      return true;
-    });
+    return rows
+      .map((row) => {
+        const stats = menuStats.get(row.id);
+        return {
+          ...row,
+          itemCount: stats?.count ?? 0,
+          sampleItems: stats?.names ?? [],
+        };
+      })
+      .filter((row) => {
+        if (cuisine && cuisine !== 'all' && row.cuisine.toLowerCase() !== cuisine) {
+          return false;
+        }
+        if (city && row.city.toLowerCase() !== city) {
+          return false;
+        }
+        if (
+          query &&
+          !row.name.toLowerCase().includes(query) &&
+          !row.cuisine.toLowerCase().includes(query) &&
+          !row.description.toLowerCase().includes(query) &&
+          !row.sampleItems.some((itemName) => itemName.toLowerCase().includes(query))
+        ) {
+          return false;
+        }
+        return true;
+      });
   } catch (error) {
     wrapDbError('List restaurants failed', error);
   }
@@ -1621,7 +1655,9 @@ export async function createOrderTransaction(input: {
   deliveryLongitude?: number;
   specialInstructions?: string;
   paymentMethod: 'cash_on_delivery' | 'stripe' | 'razorpay';
+  currency?: string;
   idempotencyKey?: string;
+  allowPickupRecord?: boolean;
 }): Promise<{ order: typeof orders.$inferSelect; replayed: boolean }> {
   const normalizedKey = input.idempotencyKey?.trim() || null;
   const mergedItems = mergeDuplicateOrderItems(input.items);
@@ -1660,7 +1696,11 @@ export async function createOrderTransaction(input: {
         const [restaurant] = await tx
           .select()
           .from(restaurants)
-          .where(and(eq(restaurants.id, input.restaurantId), eq(restaurants.isActive, true)))
+          .where(
+            input.allowPickupRecord
+              ? eq(restaurants.id, input.restaurantId)
+              : and(eq(restaurants.id, input.restaurantId), eq(restaurants.isActive, true)),
+          )
           .limit(1);
 
         if (!restaurant) {
@@ -1752,6 +1792,11 @@ export async function createOrderTransaction(input: {
           })),
         );
 
+        const normalizedCurrency =
+          input.currency && /^[A-Za-z]{3}$/.test(input.currency.trim())
+            ? input.currency.trim().toUpperCase()
+            : 'USD';
+
         await tx.insert(payments).values({
           orderId: order.id,
           customerId: input.customerId,
@@ -1760,7 +1805,7 @@ export async function createOrderTransaction(input: {
             ? `pay-${input.customerId}-${normalizedKey}`
             : `idem-${order.id}`,
           amount: totals.totalAmount,
-          currency: 'USD',
+          currency: normalizedCurrency,
           status: input.paymentMethod === 'cash_on_delivery' ? 'authorized' : 'pending',
         });
 

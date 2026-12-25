@@ -56,3 +56,7 @@ export function invalidateRestaurantCache(): void {
   publicCatalogCache.deleteByPrefix(RESTAURANT_LIST_CACHE_PREFIX);
   publicCatalogCache.deleteByPrefix(RESTAURANT_DETAIL_CACHE_PREFIX);
 }
+
+export function invalidateRiderCache(): void {
+  publicCatalogCache.deleteByPrefix(RIDERS_PUBLIC_CACHE_KEY);
+}

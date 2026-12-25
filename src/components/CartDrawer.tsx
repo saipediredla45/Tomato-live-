@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Minus, Plus, Trash2, X } from 'lucide-react';
+import { formatInr } from '../lib/nearby-booking';
 import type { CartItem, CustomerProfileData } from '../types';
 
 interface CartDrawerProps {
@@ -38,8 +39,8 @@ export function CartDrawer({
   onSubmitOrder,
 }: CartDrawerProps) {
   const [address, setAddress] = useState(profile?.defaultAddressLine || '');
-  const [city, setCity] = useState(profile?.defaultCity || 'Austin');
-  const [postalCode, setPostalCode] = useState(profile?.defaultPostalCode || '78701');
+  const [city, setCity] = useState(profile?.defaultCity || '');
+  const [postalCode, setPostalCode] = useState(profile?.defaultPostalCode || '');
   const [notes, setNotes] = useState(profile?.deliveryInstructions || '');
   const [paymentMethod, setPaymentMethod] = useState<'cash_on_delivery' | 'stripe' | 'razorpay'>('cash_on_delivery');
 
@@ -54,9 +55,9 @@ export function CartDrawer({
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     await onSubmitOrder({
-      deliveryAddress: address.trim() || profile?.defaultAddressLine || '100 Congress Ave',
-      deliveryCity: city.trim() || profile?.defaultCity || 'Austin',
-      deliveryPostalCode: postalCode.trim() || profile?.defaultPostalCode || '78701',
+      deliveryAddress: address.trim() || profile?.defaultAddressLine || '',
+      deliveryCity: city.trim() || profile?.defaultCity || '',
+      deliveryPostalCode: postalCode.trim() || profile?.defaultPostalCode || '',
       specialInstructions: notes.trim(),
       paymentMethod,
     });
@@ -103,7 +104,7 @@ export function CartDrawer({
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium text-zinc-900">{item.name}</p>
                       <p className="font-mono text-xs tabular-nums text-zinc-500">
-                        ${(item.price * item.quantity).toFixed(2)}
+                        {formatInr(item.price * item.quantity)}
                       </p>
                     </div>
                     <div className="inline-flex shrink-0 items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 p-0.5">
@@ -212,19 +213,19 @@ export function CartDrawer({
               <dl className="space-y-1.5 text-xs">
                 <div className="flex justify-between text-zinc-600">
                   <dt>Subtotal</dt>
-                  <dd className="font-mono tabular-nums">${subtotal.toFixed(2)}</dd>
+                  <dd className="font-mono tabular-nums">{formatInr(subtotal)}</dd>
                 </div>
                 <div className="flex justify-between text-zinc-600">
                   <dt>Delivery fee</dt>
-                  <dd className="font-mono tabular-nums">${deliveryFee.toFixed(2)}</dd>
+                  <dd className="font-mono tabular-nums">{formatInr(deliveryFee)}</dd>
                 </div>
                 <div className="flex justify-between text-zinc-600">
                   <dt>Est. tax (8.25%)</dt>
-                  <dd className="font-mono tabular-nums">${tax.toFixed(2)}</dd>
+                  <dd className="font-mono tabular-nums">{formatInr(tax)}</dd>
                 </div>
                 <div className="flex justify-between border-t border-zinc-200 pt-2 text-sm font-semibold text-zinc-900">
                   <dt>Total</dt>
-                  <dd className="font-mono tabular-nums">${total.toFixed(2)}</dd>
+                  <dd className="font-mono tabular-nums">{formatInr(total)}</dd>
                 </div>
               </dl>
 
@@ -234,7 +235,7 @@ export function CartDrawer({
                   disabled={submitting}
                   className="w-full rounded-md bg-red-600 px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-red-700 disabled:opacity-60"
                 >
-                  {submitting ? 'Placing order...' : `Place Order · $${total.toFixed(2)}`}
+                  {submitting ? 'Placing order...' : `Place Order · ${formatInr(total)}`}
                 </button>
               ) : (
                 <button

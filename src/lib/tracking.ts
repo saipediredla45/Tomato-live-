@@ -2,8 +2,9 @@ import { haversineDistanceKm, isValidCoordinates } from './rider-geo.ts';
 import type { UserRole } from './roles.ts';
 
 export const DEFAULT_CITY_SPEED_KMH = 24;
-export const PICKUP_BUFFER_MINUTES = 2;
-export const DROPOFF_BUFFER_MINUTES = 2;
+export const ROAD_DISTANCE_FACTOR = 1.3;
+export const PICKUP_BUFFER_MINUTES = 1;
+export const DROPOFF_BUFFER_MINUTES = 1;
 export const SSE_HEARTBEAT_INTERVAL_MS = 15_000;
 export const SSE_DB_SYNC_INTERVAL_MS = 5_000;
 
@@ -89,7 +90,17 @@ export function computeApproximateEta(input: {
   if (input.status === 'PICKED_UP') {
     if (hasRider && isValidCoordinates(destLat, destLng)) {
       const distanceKm = haversineDistanceKm(riderLat, riderLng, destLat, destLng);
-      const travelMinutes = (distanceKm / speedKmh) * 60;
+      if (distanceKm <= 0.05) {
+        return {
+          minutes: 0,
+          distanceKm: Number(distanceKm.toFixed(2)),
+          isApproximate: true,
+          method: 'haversine_estimate',
+          label: 'Arrived at your location',
+          basis: 'Your delivery partner is at your doorstep. Completing delivery automatically.',
+        };
+      }
+      const travelMinutes = ((distanceKm * ROAD_DISTANCE_FACTOR) / speedKmh) * 60;
       const minutes = Math.max(1, Math.round(travelMinutes + DROPOFF_BUFFER_MINUTES));
       return {
         minutes,
@@ -97,19 +108,19 @@ export function computeApproximateEta(input: {
         isApproximate: true,
         method: 'haversine_estimate',
         label: `~${minutes} min (approx.)`,
-        basis: 'Straight-line distance from live courier GPS; road routing unavailable.',
+        basis: 'Road-adjusted distance from live courier GPS.',
       };
     }
     if (hasRestDest) {
       const distanceKm = haversineDistanceKm(restLat, restLng, destLat, destLng);
-      const minutes = Math.max(2, Math.round((distanceKm / DEFAULT_CITY_SPEED_KMH) * 60 + DROPOFF_BUFFER_MINUTES));
+      const minutes = Math.max(2, Math.round(((distanceKm * ROAD_DISTANCE_FACTOR) / DEFAULT_CITY_SPEED_KMH) * 60 + DROPOFF_BUFFER_MINUTES));
       return {
         minutes,
         distanceKm: Number(distanceKm.toFixed(2)),
         isApproximate: true,
         method: 'haversine_estimate',
         label: `~${minutes} min (approx.)`,
-        basis: 'Straight-line distance from restaurant; waiting for courier GPS.',
+        basis: 'Road-adjusted distance from restaurant; waiting for courier GPS.',
       };
     }
   }
@@ -118,7 +129,9 @@ export function computeApproximateEta(input: {
     const toRestKm = haversineDistanceKm(riderLat, riderLng, restLat, restLng);
     const toDestKm = haversineDistanceKm(restLat, restLng, destLat, destLng);
     const totalKm = toRestKm + toDestKm;
-    const travelMinutes = (toRestKm / speedKmh) * 60 + (toDestKm / DEFAULT_CITY_SPEED_KMH) * 60;
+    const travelMinutes =
+      ((toRestKm * ROAD_DISTANCE_FACTOR) / speedKmh) * 60 +
+      ((toDestKm * ROAD_DISTANCE_FACTOR) / DEFAULT_CITY_SPEED_KMH) * 60;
     const minutes = Math.max(2, Math.round(travelMinutes + PICKUP_BUFFER_MINUTES + DROPOFF_BUFFER_MINUTES));
     return {
       minutes,
@@ -126,14 +139,14 @@ export function computeApproximateEta(input: {
       isApproximate: true,
       method: 'haversine_estimate',
       label: `~${minutes} min (approx.)`,
-      basis: 'Courier-to-restaurant plus delivery distance (approximate; road routing unavailable).',
+      basis: 'Courier-to-restaurant plus delivery road distance.',
     };
   }
 
   if (hasRestDest) {
     const toDestKm = haversineDistanceKm(restLat, restLng, destLat, destLng);
-    const prepBuffer = input.status === 'READY' ? PICKUP_BUFFER_MINUTES + 3 : prepMinutes;
-    const travelMinutes = (toDestKm / DEFAULT_CITY_SPEED_KMH) * 60;
+    const prepBuffer = input.status === 'READY' ? PICKUP_BUFFER_MINUTES : prepMinutes;
+    const travelMinutes = ((toDestKm * ROAD_DISTANCE_FACTOR) / DEFAULT_CITY_SPEED_KMH) * 60;
     const minutes = Math.max(3, Math.round(prepBuffer + travelMinutes + DROPOFF_BUFFER_MINUTES));
     return {
       minutes,

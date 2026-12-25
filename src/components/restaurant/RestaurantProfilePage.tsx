@@ -47,7 +47,7 @@ export function RestaurantProfilePage({
     restaurant ? String(restaurant.avgPrepTimeMinutes) : '25',
   );
   const [deliveryFee, setDeliveryFee] = useState(
-    restaurant ? Number(restaurant.deliveryFee).toFixed(2) : '3.50',
+    restaurant ? Number(restaurant.deliveryFee).toFixed(2) : '39.00',
   );
   const [isOpen, setIsOpen] = useState(restaurant ? restaurant.isOpen : true);
   const [formError, setFormError] = useState<string | null>(null);
@@ -252,7 +252,7 @@ export function RestaurantProfilePage({
             </div>
             <div>
               <label className="mb-1 block text-xs font-medium text-zinc-700">
-                Delivery Fee ($)
+                Delivery Fee (₹)
               </label>
               <input
                 type="number"

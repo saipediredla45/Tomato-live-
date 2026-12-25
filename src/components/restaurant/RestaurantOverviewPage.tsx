@@ -1,4 +1,5 @@
 import { ArrowRight, Clock, Plus, UtensilsCrossed } from 'lucide-react';
+import { formatInr } from '../../lib/nearby-booking';
 import type { ManagedRestaurant, MenuCategory, MenuItem, RestaurantDashboardOrder } from '../../types';
 
 interface RestaurantOverviewPageProps {
@@ -133,7 +134,7 @@ export function RestaurantOverviewPage({
         <div className="p-5">
           <p className="text-xs text-zinc-500">Gross order total</p>
           <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-zinc-900">
-            ${(revenueCents / 100).toFixed(2)}
+            {formatInr(revenueCents / 100)}
           </p>
           <p className="mt-1 flex items-center gap-1 text-xs text-zinc-500 tabular-nums">
             <Clock className="h-3 w-3" aria-hidden="true" />
@@ -178,7 +179,7 @@ export function RestaurantOverviewPage({
                   </div>
                   <div className="text-right">
                     <p className="font-mono text-xs font-semibold tabular-nums text-zinc-900">
-                      ${Number(order.totalAmount).toFixed(2)}
+                      {formatInr(order.totalAmount)}
                     </p>
                     <p className="mt-0.5 text-xs capitalize text-zinc-600">
                       {order.status.replaceAll('_', ' ').toLowerCase()}
@@ -233,7 +234,7 @@ export function RestaurantOverviewPage({
                     </p>
                   </div>
                   <span className="shrink-0 font-mono text-xs font-medium tabular-nums text-zinc-900">
-                    ${Number(item.price).toFixed(2)}
+                    {formatInr(item.price)}
                   </span>
                 </div>
               ))}

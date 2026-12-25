@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { formatInr } from '../lib/nearby-booking';
 import {
   Bell,
   Bike,
@@ -74,7 +75,8 @@ export function RiderDashboard() {
   const [speedInput, setSpeedInput] = useState('');
   const [headingInput, setHeadingInput] = useState('');
 
-  const intervalRef = useRef<number | null>(null);
+  const watchIdRef = useRef<number | null>(null);
+  const lastGpsSentRef = useRef<{ ts: number; lat: number; lng: number } | null>(null);
 
   const showTempFeedback = useCallback((message: string) => {
     setFeedback(message);
@@ -263,25 +265,72 @@ export function RiderDashboard() {
 
   useEffect(() => {
     if (!autoTracking || !profile) {
-      if (intervalRef.current !== null) {
-        window.clearInterval(intervalRef.current);
-        intervalRef.current = null;
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
       }
+      lastGpsSentRef.current = null;
       return;
     }
 
-    captureAndSendBrowserGps();
-    intervalRef.current = window.setInterval(() => {
-      captureAndSendBrowserGps();
-    }, GPS_POLL_INTERVAL_MS);
+    if (!navigator.geolocation) {
+      setGpsError('Geolocation is not supported by this browser. Enter coordinates manually.');
+      setAutoTracking(false);
+      return;
+    }
+
+    setGpsError(null);
+    watchIdRef.current = navigator.geolocation.watchPosition(
+      (position) => {
+        const now = Date.now();
+        const lat = position.coords.latitude;
+        const lng = position.coords.longitude;
+        const prev = lastGpsSentRef.current;
+
+        // Send immediately on first fix, or after >= 4.5s / >= 10m movement.
+        if (prev) {
+          const elapsed = now - prev.ts;
+          const dLatM = (lat - prev.lat) * 111_000;
+          const dLngM = (lng - prev.lng) * 111_000 * Math.cos((lat * Math.PI) / 180);
+          const movedMeters = Math.hypot(dLatM, dLngM);
+          if (elapsed < 4500 && movedMeters < 10) return;
+        }
+
+        lastGpsSentRef.current = { ts: now, lat, lng };
+        const speedKmh =
+          position.coords.speed !== null && Number.isFinite(position.coords.speed)
+            ? Number((position.coords.speed * 3.6).toFixed(2))
+            : null;
+        const heading =
+          position.coords.heading !== null && Number.isFinite(position.coords.heading)
+            ? Number(position.coords.heading.toFixed(2))
+            : null;
+        const accuracyMeters = Number.isFinite(position.coords.accuracy)
+          ? Number(position.coords.accuracy.toFixed(2))
+          : null;
+
+        void sendLocationUpdate({
+          latitude: lat,
+          longitude: lng,
+          speedKmh,
+          heading,
+          accuracyMeters,
+        });
+      },
+      (geoErr) => {
+        setGpsError(geoErr.message || 'Location permission denied. Enter coordinates manually.');
+        setAutoTracking(false);
+      },
+      { enableHighAccuracy: true, timeout: 15_000, maximumAge: 2000 },
+    );
 
     return () => {
-      if (intervalRef.current !== null) {
-        window.clearInterval(intervalRef.current);
-        intervalRef.current = null;
+      if (watchIdRef.current !== null && navigator.geolocation) {
+        navigator.geolocation.clearWatch(watchIdRef.current);
+        watchIdRef.current = null;
       }
     };
-  }, [autoTracking, profile, captureAndSendBrowserGps]);
+  }, [autoTracking, profile, sendLocationUpdate]);
 
   const handleToggleOnline = async () => {
     if (!profile) return;
@@ -884,7 +933,7 @@ export function RiderDashboard() {
                           <div className="text-right">
                             <p className="font-mono text-sm font-semibold tabular-nums text-zinc-900">
                               {payoutNum !== null && Number.isFinite(payoutNum)
-                                ? `$${payoutNum.toFixed(2)}`
+                                ? formatInr(payoutNum)
                                 : '—'}
                             </p>
                             <p
@@ -1005,7 +1054,7 @@ export function RiderDashboard() {
                     </div>
                     <div className="text-right">
                       <p className="font-mono text-xs font-semibold tabular-nums text-zinc-900">
-                        ${Number(order.totalAmount).toFixed(2)}
+                        {formatInr(order.totalAmount)}
                       </p>
                       <p
                         className={`mt-0.5 text-xs font-medium ${

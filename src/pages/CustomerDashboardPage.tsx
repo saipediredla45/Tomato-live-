@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Bot, History, MapPin, ShoppingBag, User, Utensils } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/http';
+import { formatInr } from '../lib/nearby-booking';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import type { OrderSummary } from '../types';
@@ -85,7 +86,7 @@ export function CustomerDashboardPage() {
         <div className="rounded-xl border border-slate-200 bg-white p-5">
           <p className="text-xs font-medium text-slate-500">Delivered spend</p>
           <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-[#101828]">
-            {loading ? '—' : `$${totalSpent.toFixed(2)}`}
+            {loading ? '—' : formatInr(totalSpent)}
           </p>
         </div>
         <div className="rounded-xl border border-slate-200 bg-white p-5">
@@ -169,7 +170,7 @@ export function CustomerDashboardPage() {
           <div className="rounded-xl border border-slate-200 bg-white p-10 text-center">
             <p className="text-sm font-medium text-[#101828]">No orders placed yet.</p>
             <p className="mt-1 text-xs text-slate-500">
-              Start by exploring partner kitchens and adding your first dish.
+              Start by exploring restaurants near you and adding your first dish.
             </p>
             <Link
               to="/restaurants"
@@ -197,7 +198,7 @@ export function CustomerDashboardPage() {
                 </div>
                 <div className="flex items-center gap-4">
                   <span className="font-mono text-sm font-semibold tabular-nums text-[#101828]">
-                    ${Number(order.totalAmount).toFixed(2)}
+                    {formatInr(order.totalAmount)}
                   </span>
                   <Link
                     to={`/orders/${order.id}`}

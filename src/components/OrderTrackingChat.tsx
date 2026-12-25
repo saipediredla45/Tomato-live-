@@ -27,7 +27,7 @@ export function OrderTrackingChat({ orderId, orderNumber }: OrderTrackingChatPro
     {
       id: 'welcome',
       role: 'assistant',
-      text: `Ask about ${orderNumber ? `order ${orderNumber}` : 'this order'}. Every reply uses live PostgreSQL status and courier GPS records.`,
+      text: `Ask about ${orderNumber ? `order ${orderNumber}` : 'this order'} for live status, courier location, or arrival updates.`,
       source: 'fallback',
       createdAt: new Date().toISOString(),
     },
@@ -143,7 +143,7 @@ export function OrderTrackingChat({ orderId, orderNumber }: OrderTrackingChatPro
               <p className="whitespace-pre-wrap">{msg.text}</p>
               {msg.role === 'assistant' && msg.id !== 'welcome' && (
                 <p className="mt-1.5 text-[11px] text-zinc-500">
-                  {msg.source === 'ai' ? 'AI summary · verified order data' : 'Live order record'}
+                  {msg.source === 'ai' ? 'Assistant · live update' : 'Live update'}
                 </p>
               )}
             </div>

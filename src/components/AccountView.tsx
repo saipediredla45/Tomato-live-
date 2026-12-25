@@ -18,8 +18,8 @@ export function AccountView({
   const [fullName, setFullName] = useState(user.fullName);
   const [phoneNumber, setPhoneNumber] = useState(user.phoneNumber || '');
   const [defaultAddressLine, setDefaultAddressLine] = useState(profile?.defaultAddressLine || '');
-  const [defaultCity, setDefaultCity] = useState(profile?.defaultCity || 'Austin');
-  const [defaultPostalCode, setDefaultPostalCode] = useState(profile?.defaultPostalCode || '78701');
+  const [defaultCity, setDefaultCity] = useState(profile?.defaultCity || '');
+  const [defaultPostalCode, setDefaultPostalCode] = useState(profile?.defaultPostalCode || '');
   const [deliveryInstructions, setDeliveryInstructions] = useState(
     profile?.deliveryInstructions || '',
   );
@@ -35,8 +35,8 @@ export function AccountView({
   useEffect(() => {
     if (profile) {
       setDefaultAddressLine(profile.defaultAddressLine || '');
-      setDefaultCity(profile.defaultCity || 'Austin');
-      setDefaultPostalCode(profile.defaultPostalCode || '78701');
+      setDefaultCity(profile.defaultCity || '');
+      setDefaultPostalCode(profile.defaultPostalCode || '');
       setDeliveryInstructions(profile.deliveryInstructions || '');
     }
   }, [profile]);

@@ -97,6 +97,13 @@ import {
 import { createMockPaymentIntent } from './src/services/mock-payment-provider.ts';
 import { processPaymentWebhook } from './src/services/payment-webhook-service.ts';
 import { askTrackingAssistant } from './src/services/tracking-ai-service.ts';
+import { askFoodAssistant } from './src/services/food-ai-service.ts';
+import { discoverRestaurants } from './src/services/restaurant-discovery-service.ts';
+import {
+  clampDiscoveryRadiusKm,
+  haversineDistanceKm,
+  isValidLatLng,
+} from './src/lib/restaurant-discovery.ts';
 import {
   invalidateRestaurantCache,
   publicCatalogCache,
@@ -105,8 +112,13 @@ import {
   RIDERS_PUBLIC_CACHE_KEY,
 } from './src/lib/cache.ts';
 import crypto from 'node:crypto';
+import { z } from 'zod';
 import {
+  activatePartnerLocation,
   confirmOrderPaymentViaWebhook,
+  createNearbyOrderRecord,
+  ensurePartnerDeliveryActive,
+  markOrderReceivedByCustomer,
   schedulePartnerFulfillment,
 } from './src/services/order-fulfillment.ts';
 import {
@@ -285,6 +297,45 @@ async function startServer(): Promise<void> {
     }
   });
 
+  const aiFoodAskSchema = z
+    .object({
+      message: z.string().trim().min(2, 'Please enter a food request.').max(400),
+      history: z
+        .array(
+          z.object({
+            role: z.enum(['user', 'assistant']),
+            text: z.string().trim().min(1).max(600),
+          }),
+        )
+        .max(12)
+        .optional(),
+      lat: z.number().min(-90).max(90).nullable().optional(),
+      lng: z.number().min(-180).max(180).nullable().optional(),
+      locationLabel: z.string().trim().max(160).nullable().optional(),
+      radiusKm: z.number().min(1).max(10).optional(),
+    })
+    .strict();
+
+  app.post('/api/ai/food/ask', async (req: Request, res: Response) => {
+    try {
+      const parsed = aiFoodAskSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Please provide a valid food ordering question.',
+          parsed.error.flatten().fieldErrors,
+        );
+        return;
+      }
+      const result = await askFoodAssistant(parsed.data);
+      res.status(200).json(result);
+    } catch (error) {
+      handleRouteError(res, error, 'Failed to process food assistant request.');
+    }
+  });
+
   app.post('/api/eval/actors', async (req: AuthRequest, res: Response) => {
     try {
       const evalSecretHeader =
@@ -358,9 +409,9 @@ async function startServer(): Promise<void> {
       openapi: '3.0.3',
       info: {
         title: 'Tomato Live API',
-        version: '1.1.0',
+        version: '1.2.0',
         description:
-          'REST API for Tomato Live with Firebase Authentication and PostgreSQL role-based authorization.',
+          'REST API for Tomato Live with Firebase Authentication, Google Maps location workflows, and PostgreSQL role-based authorization.',
       },
       paths: {
         '/api/health': { get: { summary: 'Service health check' } },
@@ -479,6 +530,24 @@ async function startServer(): Promise<void> {
               'Real-time Server-Sent Events (SSE) tracking stream for owning customer, restaurant owner, assigned rider, or ADMIN (?format=json for snapshot)',
           },
         },
+        '/api/orders/nearby': {
+          post: {
+            summary:
+              'Place an INR-denominated concierge pickup order for a nearby Google Places restaurant with transactional pickup record, rider positioning, and optional Idempotency-Key',
+          },
+        },
+        '/api/location/activate': {
+          post: {
+            summary:
+              'Position standby partner delivery riders near the authenticated user selected coordinates',
+          },
+        },
+        '/api/orders/{id}/mark-received': {
+          post: {
+            summary:
+              'Allow the owning customer (or ADMIN) to confirm receipt of a PICKED_UP order and transition it to DELIVERED',
+          },
+        },
         '/api/orders/{id}/advance': { post: { summary: 'Advance order fulfillment stage' } },
         '/api/orders/{id}/cancel': { post: { summary: 'Cancel an eligible order' } },
         '/api/payments/mock/intents': {
@@ -515,31 +584,86 @@ async function startServer(): Promise<void> {
     });
   });
 
+  // Unified location-aware discovery endpoint (DB partner kitchens + external local venues)
+  app.get('/api/restaurants/discover', async (req: Request, res: Response) => {
+    try {
+      const latRaw = typeof req.query.lat === 'string' ? Number(req.query.lat) : Number.NaN;
+      const lngRaw = typeof req.query.lng === 'string' ? Number(req.query.lng) : Number.NaN;
+      const radiusRaw = typeof req.query.radiusKm === 'string' ? Number(req.query.radiusKm) : Number.NaN;
+      const maxPriceRaw = typeof req.query.maxPrice === 'string' ? Number(req.query.maxPrice) : Number.NaN;
+      const dietaryRaw = typeof req.query.dietary === 'string' ? req.query.dietary.trim().toLowerCase() : 'any';
+      const dietary: 'any' | 'veg' | 'non-veg' =
+        dietaryRaw === 'veg' || dietaryRaw === 'non-veg' ? dietaryRaw : 'any';
+      const includeExternal = req.query.includeExternal !== 'false';
+      const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+      const cuisine = typeof req.query.cuisine === 'string' ? req.query.cuisine.trim().slice(0, 40) : '';
+
+      const result = await discoverRestaurants({
+        lat: Number.isFinite(latRaw) ? latRaw : null,
+        lng: Number.isFinite(lngRaw) ? lngRaw : null,
+        radiusKm: Number.isFinite(radiusRaw) ? clampDiscoveryRadiusKm(radiusRaw) : undefined,
+        q: q || undefined,
+        cuisine: cuisine || undefined,
+        dietary,
+        maxPrice: Number.isFinite(maxPriceRaw) && maxPriceRaw > 0 ? maxPriceRaw : null,
+        includeExternal,
+      });
+
+      res.setHeader('Cache-Control', 'no-store');
+      res.json(result);
+    } catch (error) {
+      handleRouteError(res, error, 'Failed to discover nearby restaurants.');
+    }
+  });
+
   // Public catalog endpoints (bounded TTL cache with instant mutation invalidation)
   app.get('/api/restaurants', async (req: Request, res: Response) => {
     try {
       const cuisine = typeof req.query.cuisine === 'string' ? req.query.cuisine.trim() : '';
       const city = typeof req.query.city === 'string' ? req.query.city.trim() : '';
       const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const latRaw = typeof req.query.lat === 'string' ? Number(req.query.lat) : Number.NaN;
+      const lngRaw = typeof req.query.lng === 'string' ? Number(req.query.lng) : Number.NaN;
+      const radiusRaw = typeof req.query.radiusKm === 'string' ? Number(req.query.radiusKm) : Number.NaN;
+      const hasCoords = isValidLatLng(latRaw, lngRaw);
+      const radiusKm = Number.isFinite(radiusRaw) ? clampDiscoveryRadiusKm(radiusRaw) : 5;
+
       const cacheKey = `${RESTAURANT_LIST_CACHE_PREFIX}${JSON.stringify({
         cuisine: cuisine.toLowerCase(),
         city: city.toLowerCase(),
         q: q.toLowerCase(),
       })}`;
-      res.setHeader('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
-      const cached = publicCatalogCache.get<Awaited<ReturnType<typeof listRestaurants>>>(cacheKey);
-      if (cached) {
+      res.setHeader('Cache-Control', hasCoords ? 'no-store' : 'public, max-age=30, stale-while-revalidate=60');
+      let rows = publicCatalogCache.get<Awaited<ReturnType<typeof listRestaurants>>>(cacheKey);
+      if (rows) {
         res.setHeader('X-Cache', 'HIT');
-        res.json({ restaurants: cached });
+      } else {
+        rows = await listRestaurants({
+          cuisine: cuisine || undefined,
+          city: city || undefined,
+          q: q || undefined,
+        });
+        publicCatalogCache.set(cacheKey, rows, 30_000);
+        res.setHeader('X-Cache', 'MISS');
+      }
+
+      if (hasCoords) {
+        const filtered = rows
+          .map((row) => ({
+            ...row,
+            distanceKm: haversineDistanceKm(
+              latRaw,
+              lngRaw,
+              Number(row.latitude),
+              Number(row.longitude),
+            ),
+          }))
+          .filter((row) => row.distanceKm <= radiusKm)
+          .sort((a, b) => a.distanceKm - b.distanceKm);
+        res.json({ restaurants: filtered, radiusKm });
         return;
       }
-      const rows = await listRestaurants({
-        cuisine: cuisine || undefined,
-        city: city || undefined,
-        q: q || undefined,
-      });
-      publicCatalogCache.set(cacheKey, rows, 30_000);
-      res.setHeader('X-Cache', 'MISS');
+
       res.json({ restaurants: rows });
     } catch (error) {
       handleRouteError(res, error, 'Failed to load restaurants.');
@@ -1672,6 +1796,124 @@ async function startServer(): Promise<void> {
     }
   });
 
+  const createNearbyOrderSchema = z.object({
+    nearbyPlace: z.object({
+      placeId: z.string().trim().min(2).max(200),
+      name: z.string().trim().min(1).max(160),
+      addressLine: z.string().trim().min(2).max(260),
+      city: z.string().trim().min(1).max(120).default('Local'),
+      postalCode: z.string().trim().max(32).default('00000'),
+      latitude: z.number().finite().min(-90).max(90),
+      longitude: z.number().finite().min(-180).max(180),
+      cuisine: z.string().trim().max(80).optional(),
+      imageUrl: z.string().trim().max(1000).optional(),
+    }),
+    items: z
+      .array(
+        z.object({
+          name: z.string().trim().min(2).max(140),
+          estimatedPrice: z.number().finite().positive().max(25000),
+          quantity: z.number().int().min(1).max(25),
+          notes: z.string().trim().max(240).optional(),
+        }),
+      )
+      .min(1)
+      .max(25),
+    deliveryAddress: z.string().trim().min(5).max(260),
+    deliveryCity: z.string().trim().min(2).max(120),
+    deliveryPostalCode: z.string().trim().min(3).max(32),
+    deliveryLatitude: z.number().finite().min(-90).max(90).optional(),
+    deliveryLongitude: z.number().finite().min(-180).max(180).optional(),
+    specialInstructions: z.string().trim().max(400).optional(),
+    paymentMethod: z.enum(['cash_on_delivery', 'stripe', 'razorpay']).default('cash_on_delivery'),
+    idempotencyKey: idempotencyKeySchema.optional(),
+  });
+
+  app.post('/api/orders/nearby', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const parsed = createNearbyOrderSchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Invalid order details. Please check your selected restaurant, items, and delivery address.',
+          parsed.error.flatten().fieldErrors,
+        );
+        return;
+      }
+
+      const rawHeaderKey = req.header('Idempotency-Key');
+      let idempotencyKey = parsed.data.idempotencyKey;
+      if (rawHeaderKey !== undefined) {
+        const parsedKey = idempotencyKeySchema.safeParse(rawHeaderKey);
+        if (!parsedKey.success) {
+          sendError(
+            res,
+            400,
+            'VALIDATION_ERROR',
+            'Invalid Idempotency-Key header.',
+            parsedKey.error.flatten().formErrors,
+          );
+          return;
+        }
+        idempotencyKey = parsedKey.data;
+      }
+
+      const user = req.auth!.user;
+      const { order: created, replayed } = await createNearbyOrderRecord({
+        customerId: user.id,
+        ...parsed.data,
+        idempotencyKey,
+      });
+
+      const confirmInline = req.header('X-Confirm-Payment')?.toLowerCase() === 'true';
+      let fulfillment = null;
+
+      if (!replayed && parsed.data.paymentMethod === 'cash_on_delivery') {
+        schedulePartnerFulfillment(created.id);
+        fulfillment = {
+          autoConfirmed: false,
+          dispatched: false,
+          assignedRiderId: null,
+          scheduledInBackground: true,
+        };
+      } else if (!replayed && confirmInline && parsed.data.paymentMethod !== 'cash_on_delivery') {
+        try {
+          const confirmRes = await confirmOrderPaymentViaWebhook({
+            orderId: created.id,
+            actorUserId: user.id,
+            actorRole: user.role,
+            runFulfillmentInBackground: true,
+            knownOrder: {
+              id: created.id,
+              customerId: created.customerId,
+              status: created.status,
+              paymentStatus: created.paymentStatus,
+              totalAmount: created.totalAmount,
+            },
+          });
+          fulfillment = confirmRes.fulfillment;
+        } catch (confirmError) {
+          console.warn(
+            `[POST /api/orders/nearby] Deferred payment confirmation for ${created.id}:`,
+            confirmError instanceof Error ? confirmError.message : String(confirmError),
+          );
+        }
+      }
+
+      const detail = await getOrderDetailForCustomer(created.id, user.id, user.role);
+      if (replayed) {
+        res.setHeader('Idempotent-Replay', 'true');
+        res.status(200).json({ order: detail, replayed: true });
+        return;
+      }
+      res.status(201).json({ order: detail, replayed: false, fulfillment });
+    } catch (error) {
+      handleRouteError(res, error, 'Failed to place order at this restaurant.');
+    }
+  });
+
   app.post(
     '/api/orders/:id/confirm-payment',
     requireAuth,
@@ -1697,6 +1939,58 @@ async function startServer(): Promise<void> {
         });
       } catch (error) {
         handleRouteError(res, error, 'Failed to confirm order payment.');
+      }
+    },
+  );
+
+  const activateLocationBodySchema = z.object({
+    latitude: z.number().finite().min(-90).max(90),
+    longitude: z.number().finite().min(-180).max(180),
+    city: z.string().trim().max(120).optional(),
+    postalCode: z.string().trim().max(32).optional(),
+    addressLine: z.string().trim().max(240).optional(),
+  });
+
+  app.post('/api/location/activate', requireAuth, async (req: AuthRequest, res: Response) => {
+    try {
+      const parsed = activateLocationBodySchema.safeParse(req.body);
+      if (!parsed.success) {
+        sendError(
+          res,
+          400,
+          'VALIDATION_ERROR',
+          'Please provide valid latitude and longitude coordinates.',
+          parsed.error.flatten().fieldErrors,
+        );
+        return;
+      }
+      const result = await activatePartnerLocation(parsed.data);
+      res.json(result);
+    } catch (error) {
+      handleRouteError(res, error, 'Failed to update nearby partner kitchens for this location.');
+    }
+  });
+
+  app.post(
+    '/api/orders/:id/mark-received',
+    requireAuth,
+    async (req: AuthRequest, res: Response) => {
+      try {
+        const id = String(req.params.id || '');
+        if (!uuidParamSchema.safeParse(id).success) {
+          sendError(res, 400, 'VALIDATION_ERROR', 'Invalid order ID.');
+          return;
+        }
+        const user = req.auth!.user;
+        await markOrderReceivedByCustomer({
+          orderId: id,
+          actorUserId: user.id,
+          actorRole: user.role,
+        });
+        const detail = await getOrderDetailForCustomer(id, user.id, user.role);
+        res.json({ order: detail });
+      } catch (error) {
+        handleRouteError(res, error, 'Failed to mark order as received.');
       }
     },
   );
@@ -1775,6 +2069,13 @@ async function startServer(): Promise<void> {
       if (!initialSnapshot) {
         sendError(res, 404, 'NOT_FOUND', 'Order not found.');
         return;
+      }
+
+      if (
+        initialSnapshot.rider &&
+        (initialSnapshot.order.status === 'READY' || initialSnapshot.order.status === 'PICKED_UP')
+      ) {
+        ensurePartnerDeliveryActive(id);
       }
 
       if (req.query.format === 'json') {

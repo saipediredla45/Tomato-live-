@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, MapPin, RefreshCw, Search } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/http';
+import { formatInr } from '../lib/nearby-booking';
 import type { OrderSummary } from '../types';
 
 const FILTERS = ['ALL', 'PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'] as const;
@@ -170,7 +171,7 @@ export function OrderHistoryPage() {
                     {new Date(order.createdAt).toLocaleDateString()}
                   </td>
                   <td className="px-5 py-3.5 text-right font-mono text-xs font-semibold tabular-nums text-[#101828]">
-                    ${Number(order.totalAmount).toFixed(2)}
+                    {formatInr(order.totalAmount)}
                   </td>
                   <td className="px-5 py-3.5 text-right">
                     <div className="inline-flex items-center gap-3 text-xs font-semibold">

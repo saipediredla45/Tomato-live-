@@ -1,4 +1,5 @@
 import { ArrowRight, CheckCircle2, Clock, MapPin, XCircle } from 'lucide-react';
+import { formatInr } from '../lib/nearby-booking';
 import type { OrderDetail, OrderSummary, UserRole } from '../types';
 
 interface OrdersViewProps {
@@ -134,7 +135,7 @@ export function OrdersView({
                       <p className="mt-0.5 font-mono text-xs text-zinc-500">{order.orderNumber}</p>
                     </div>
                     <span className="font-mono text-sm font-medium tabular-nums text-zinc-900">
-                      ${Number(order.totalAmount).toFixed(2)}
+                      {formatInr(order.totalAmount)}
                     </span>
                   </div>
                   <div className="mt-3 flex items-center justify-between text-xs">
@@ -237,7 +238,7 @@ export function OrdersView({
                           {item.itemNameSnapshot}
                         </span>
                         <span className="font-mono text-xs tabular-nums text-zinc-900">
-                          ${Number(item.lineTotal).toFixed(2)}
+                          {formatInr(item.lineTotal)}
                         </span>
                       </div>
                     ))}
@@ -245,19 +246,19 @@ export function OrdersView({
                   <div className="mt-3 space-y-1 border-t border-zinc-200 pt-3 text-xs">
                     <div className="flex justify-between text-zinc-600">
                       <span>Subtotal</span>
-                      <span className="font-mono tabular-nums">${Number(selectedOrder.subtotalAmount).toFixed(2)}</span>
+                      <span className="font-mono tabular-nums">{formatInr(selectedOrder.subtotalAmount)}</span>
                     </div>
                     <div className="flex justify-between text-zinc-600">
                       <span>Delivery</span>
-                      <span className="font-mono tabular-nums">${Number(selectedOrder.deliveryFee).toFixed(2)}</span>
+                      <span className="font-mono tabular-nums">{formatInr(selectedOrder.deliveryFee)}</span>
                     </div>
                     <div className="flex justify-between text-zinc-600">
                       <span>Tax</span>
-                      <span className="font-mono tabular-nums">${Number(selectedOrder.taxAmount).toFixed(2)}</span>
+                      <span className="font-mono tabular-nums">{formatInr(selectedOrder.taxAmount)}</span>
                     </div>
                     <div className="flex justify-between pt-1 text-sm font-semibold text-zinc-900">
                       <span>Total</span>
-                      <span className="font-mono tabular-nums">${Number(selectedOrder.totalAmount).toFixed(2)}</span>
+                      <span className="font-mono tabular-nums">{formatInr(selectedOrder.totalAmount)}</span>
                     </div>
                   </div>
                 </div>
