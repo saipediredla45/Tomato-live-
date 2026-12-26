@@ -20,6 +20,7 @@ import {
   buildTrackingPromptInput,
   buildTrackingSystemInstruction,
   resolveConfiguredAiModel,
+  shouldUseLlmForTrackingQuestion,
   type OrderTrackingFactSheet,
 } from '../lib/tracking-ai.ts';
 
@@ -75,6 +76,26 @@ function getGeminiClient(apiKey: string): GoogleGenAI {
   return cachedGeminiClient;
 }
 
+const TRACKING_AI_TIMEOUT_MS = 6_000;
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, errorCode: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(errorCode));
+    }, timeoutMs);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 const defaultGeminiProvider: TrackingAiProvider = async ({ question, facts }) => {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!isUsableGeminiKey(apiKey)) {
@@ -84,13 +105,17 @@ const defaultGeminiProvider: TrackingAiProvider = async ({ question, facts }) =>
   const model = resolveConfiguredAiModel(process.env.AI_MODEL);
   const ai = getGeminiClient(apiKey);
 
-  const interaction = await ai.interactions.create({
-    model,
-    input: buildTrackingPromptInput(question, facts),
-    system_instruction: buildTrackingSystemInstruction(),
-    generation_config: { thinking_level: 'low' },
-    store: false,
-  });
+  const interaction = await withTimeout(
+    ai.interactions.create({
+      model,
+      input: buildTrackingPromptInput(question, facts),
+      system_instruction: buildTrackingSystemInstruction(),
+      generation_config: { thinking_level: 'low' },
+      store: false,
+    }),
+    TRACKING_AI_TIMEOUT_MS,
+    'GEMINI_TIMEOUT',
+  );
 
   const text = interaction.output_text?.trim();
   if (!text) {
@@ -356,13 +381,15 @@ export async function askTrackingAssistant(params: {
   const configuredProvider = (process.env.AI_PROVIDER || 'gemini').trim().toLowerCase();
   const providerDisabled = !params.providerOverride && (configuredProvider === 'disabled' || configuredProvider === 'none');
 
-  if (providerDisabled) {
+  const useLlm = params.providerOverride ? true : shouldUseLlmForTrackingQuestion(params.question);
+
+  if (providerDisabled || !useLlm) {
     return {
       answer: buildFactualFallbackAnswer(params.question, facts),
       source: 'fallback',
-      provider: 'fallback',
+      provider: providerDisabled ? 'fallback' : 'live',
       model: null,
-      fallbackReason: 'provider_disabled',
+      fallbackReason: providerDisabled ? 'provider_disabled' : 'instant_live_answer',
       orderSummary,
       generatedAt: new Date().toISOString(),
     };
@@ -385,9 +412,11 @@ export async function askTrackingAssistant(params: {
     const safeReason =
       code === 'GEMINI_API_KEY_NOT_CONFIGURED'
         ? 'api_key_not_configured'
-        : code === 'EMPTY_LLM_RESPONSE'
-          ? 'empty_response'
-          : 'ai_service_unavailable';
+        : code === 'GEMINI_TIMEOUT'
+          ? 'ai_timeout'
+          : code === 'EMPTY_LLM_RESPONSE'
+            ? 'empty_response'
+            : 'ai_service_unavailable';
 
     console.warn(
       JSON.stringify({

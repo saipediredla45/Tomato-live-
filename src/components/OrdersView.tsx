@@ -1,5 +1,6 @@
 import { ArrowRight, CheckCircle2, Clock, MapPin, XCircle } from 'lucide-react';
 import { formatInr } from '../lib/nearby-booking';
+import { formatDateIst, formatTimeIst } from '../lib/time';
 import type { OrderDetail, OrderSummary, UserRole } from '../types';
 
 interface OrdersViewProps {
@@ -143,7 +144,7 @@ export function OrdersView({
                       {STATUS_LABELS[order.status] || order.status}
                     </span>
                     <span className="font-mono tabular-nums text-zinc-500">
-                      {new Date(order.createdAt).toLocaleDateString()}
+                      {formatDateIst(order.createdAt)}
                     </span>
                   </div>
                 </button>
@@ -170,16 +171,18 @@ export function OrdersView({
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2">
-                    {onTrackOrder && (
-                      <button
-                        type="button"
-                        onClick={() => onTrackOrder(selectedOrder.id)}
-                        className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700"
-                      >
-                        <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-                        Track live
-                      </button>
-                    )}
+                    {onTrackOrder &&
+                      selectedOrder.status !== 'DELIVERED' &&
+                      selectedOrder.status !== 'CANCELLED' && (
+                        <button
+                          type="button"
+                          onClick={() => onTrackOrder(selectedOrder.id)}
+                          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-red-600 px-3.5 py-2 text-xs font-semibold text-white transition-colors hover:bg-red-700"
+                        >
+                          <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+                          Track live
+                        </button>
+                      )}
                     {userRole === 'ADMIN' && NEXT_ACTION_LABELS[selectedOrder.status] && (
                       <button
                         type="button"
@@ -303,10 +306,7 @@ export function OrdersView({
                             {entry.note && <p className="mt-0.5 text-zinc-600">{entry.note}</p>}
                           </div>
                           <span className="shrink-0 font-mono tabular-nums text-zinc-500">
-                            {new Date(entry.createdAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
+                            {formatTimeIst(entry.createdAt)}
                           </span>
                         </li>
                       );

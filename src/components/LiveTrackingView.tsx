@@ -32,6 +32,12 @@ import {
   isGoogleMapsConfigured,
 } from './GoogleMapsShell';
 import { INDIA_BOUNDS } from '../lib/restaurant-discovery';
+import {
+  formatDateTimeIst,
+  formatEtaArrivalIst,
+  formatTimeIst,
+  formatTimeWithSecondsIst,
+} from '../lib/time';
 import { OrderTrackingChat } from './OrderTrackingChat';
 import type { OrderTrackingSnapshot, TrackingConnectionState } from '../types';
 
@@ -560,14 +566,19 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
   const [recenterSignal, setRecenterSignal] = useState(0);
   const [roadRoute, setRoadRoute] = useState<RoadRouteSummary | null>(null);
   const [markingReceived, setMarkingReceived] = useState(false);
+  const [showRouteSnapshot, setShowRouteSnapshot] = useState(false);
 
-  // Tick every 3s so "last updated Xs ago" stays crisp.
+  const isTerminalOrder =
+    snapshot?.order.status === 'DELIVERED' || snapshot?.order.status === 'CANCELLED';
+
+  // Tick every 1s while active so live time and "last updated Xs ago" follow the real clock.
   useEffect(() => {
+    if (isTerminalOrder) return;
     const timer = window.setInterval(() => {
       setNowMs(Date.now());
-    }, 3000);
+    }, 1000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [isTerminalOrder]);
 
   // Authenticated SSE stream using fetch + ReadableStream (keeps Firebase ID token out of URLs).
   useEffect(() => {
@@ -679,6 +690,10 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
                 const next = JSON.parse(msg.data) as OrderTrackingSnapshot;
                 setSnapshot(next);
                 setNowMs(Date.now());
+                if (next.order.status === 'DELIVERED' || next.order.status === 'CANCELLED') {
+                  receivedComplete = true;
+                  setConnection('complete');
+                }
               } catch {
                 // ignore malformed chunk
               }
@@ -798,6 +813,17 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
     return snapshot.eta.distanceKm;
   }, [snapshot, isDelivered, roadRoute]);
 
+  const etaMinutesNumeric =
+    isDelivered || isCancelled || arrived
+      ? null
+      : snapshot?.order.status === 'PICKED_UP' && liveRemainingKm !== null
+        ? liveRemainingKm <= 0.15
+          ? 1
+          : Math.max(1, Math.round((liveRemainingKm / Math.max(14, snapshot.riderLocation?.speedKmh ?? 22)) * 60))
+        : roadRoute
+          ? Math.max(1, Math.round(roadRoute.durationMillis / 60_000))
+          : snapshot?.eta.minutes ?? null;
+
   const etaHeadline = isDelivered
     ? 'Delivered'
     : isCancelled
@@ -807,10 +833,15 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
         : snapshot?.order.status === 'PICKED_UP' && liveRemainingKm !== null
           ? liveRemainingKm <= 0.15
             ? 'Arriving now'
-            : `${Math.max(1, Math.round((liveRemainingKm / Math.max(14, snapshot.riderLocation?.speedKmh ?? 22)) * 60))} min`
+            : `${etaMinutesNumeric} min`
           : roadRoute
             ? formatDurationMinutes(roadRoute.durationMillis)
             : snapshot?.eta.label || 'Calculating...';
+
+  const etaArrivalClock =
+    !isDelivered && !isCancelled && !arrived && etaMinutesNumeric !== null
+      ? formatEtaArrivalIst(etaMinutesNumeric, nowMs)
+      : null;
 
   return (
     <div className="space-y-6">
@@ -825,7 +856,13 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
             Back to orders
           </button>
           <h1 className="mt-2 text-2xl font-bold tracking-tight text-[#101828]">
-            {snapshot ? `Tracking ${snapshot.order.orderNumber}` : 'Live Order Tracking'}
+            {snapshot
+              ? isDelivered
+                ? `Order ${snapshot.order.orderNumber} · Delivered`
+                : isCancelled
+                  ? `Order ${snapshot.order.orderNumber} · Cancelled`
+                  : `Tracking ${snapshot.order.orderNumber}`
+              : 'Live Order Tracking'}
           </h1>
           {snapshot && (
             <p className="mt-1 text-sm text-zinc-600">
@@ -853,7 +890,13 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
             ) : (
               <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-600" aria-hidden="true" />
             )}
-            <span>{CONNECTION_LABELS[connection]}</span>
+            <span>
+              {isDelivered
+                ? 'Delivered'
+                : isCancelled
+                  ? 'Cancelled'
+                  : CONNECTION_LABELS[connection]}
+            </span>
           </div>
 
           {connection !== 'live' && connection !== 'complete' && (
@@ -919,10 +962,7 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
                 {snapshot.order.orderNumber} was delivered to {snapshot.order.deliveryAddress},{' '}
                 {snapshot.order.deliveryCity}
                 {snapshot.order.deliveredAt
-                  ? ` at ${new Date(snapshot.order.deliveredAt).toLocaleTimeString([], {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}`
+                  ? ` at ${formatTimeIst(snapshot.order.deliveredAt)}`
                   : ''}
                 .
               </p>
@@ -979,138 +1019,200 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
       {snapshot && (
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           <div className="space-y-6 lg:col-span-8">
-            <section className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-5 py-3">
-                <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-600">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Store className="h-3.5 w-3.5 text-zinc-900" aria-hidden="true" />
-                    Restaurant (R)
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <Bike className="h-3.5 w-3.5 text-[#E53935]" aria-hidden="true" />
-                    Courier
-                  </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <MapPin className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
-                    Destination (C)
-                  </span>
+            {(isDelivered || isCancelled) && !showRouteSnapshot ? (
+              <section className="rounded-xl border border-zinc-200 bg-white p-6">
+                <div className="flex flex-wrap items-start justify-between gap-4">
+                  <div className="flex items-start gap-3">
+                    <div
+                      className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-full ${
+                        isDelivered ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {isDelivered ? (
+                        <CheckCircle2 className="h-5 w-5" aria-hidden="true" />
+                      ) : (
+                        <XCircle className="h-5 w-5" aria-hidden="true" />
+                      )}
+                    </div>
+                    <div>
+                      <h2 className="text-base font-semibold text-[#101828]">
+                        {isDelivered ? 'Delivery completed — live tracking closed' : 'Order cancelled — live tracking closed'}
+                      </h2>
+                      <p className="mt-1 text-sm text-zinc-600">
+                        {isDelivered
+                          ? `${snapshot.restaurant.name} → ${snapshot.order.deliveryAddress}, ${snapshot.order.deliveryCity}`
+                          : [...snapshot.history].reverse().find((h) => h.toStatus === 'CANCELLED')?.note ||
+                            'This order was cancelled and no courier is en route.'}
+                      </p>
+                      <p className="mt-2 font-mono text-xs tabular-nums text-zinc-500">
+                        {isDelivered && snapshot.order.deliveredAt
+                          ? `Delivered at ${formatDateTimeIst(snapshot.order.deliveredAt)}`
+                          : isCancelled && snapshot.order.cancelledAt
+                            ? `Cancelled at ${formatDateTimeIst(snapshot.order.cancelledAt)}`
+                            : ''}
+                      </p>
+                    </div>
+                  </div>
+                  {isDelivered && isGoogleMapsConfigured && (
+                    <button
+                      type="button"
+                      onClick={() => setShowRouteSnapshot(true)}
+                      className="rounded-md border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
+                    >
+                      View completed route
+                    </button>
+                  )}
+                </div>
+              </section>
+            ) : (
+              <section className="overflow-hidden rounded-xl border border-zinc-200 bg-white">
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 px-5 py-3">
+                  <div className="flex flex-wrap items-center gap-4 text-xs text-zinc-600">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Store className="h-3.5 w-3.5 text-zinc-900" aria-hidden="true" />
+                      Restaurant (R)
+                    </span>
+                    {!isDelivered && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <Bike className="h-3.5 w-3.5 text-[#E53935]" aria-hidden="true" />
+                        Courier
+                      </span>
+                    )}
+                    <span className="inline-flex items-center gap-1.5">
+                      <MapPin className="h-3.5 w-3.5 text-emerald-700" aria-hidden="true" />
+                      Destination (C)
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {isDelivered && (
+                      <button
+                        type="button"
+                        onClick={() => setShowRouteSnapshot(false)}
+                        className="rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
+                      >
+                        Hide route
+                      </button>
+                    )}
+                    {isGoogleMapsConfigured && (
+                      <button
+                        type="button"
+                        onClick={() => setRecenterSignal((n) => n + 1)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
+                      >
+                        <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
+                        Recenter
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                {isGoogleMapsConfigured && (
-                  <button
-                    type="button"
-                    onClick={() => setRecenterSignal((n) => n + 1)}
-                    className="inline-flex items-center gap-1.5 rounded-md border border-zinc-200 px-2.5 py-1 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50"
-                  >
-                    <Crosshair className="h-3.5 w-3.5" aria-hidden="true" />
-                    Recenter
-                  </button>
-                )}
-              </div>
-
-              <div className="h-[340px] w-full bg-zinc-100 sm:h-[440px]">
-                {isGoogleMapsConfigured ? (
-                  <GoogleMap
-                    mapId="DEMO_MAP_ID"
-                    defaultCenter={defaultCenter}
-                    defaultZoom={14}
-                    minZoom={5}
-                    restriction={{
-                      latLngBounds: INDIA_BOUNDS,
-                      strictBounds: false,
-                    }}
-                    gestureHandling="greedy"
-                    disableDefaultUI={false}
-                    streetViewControl={false}
-                    mapTypeControl={false}
-                    internalUsageAttributionIds={[GMP_ATTRIBUTION_ID]}
-                    className="h-full w-full"
-                  >
-                    <PinMarker
-                      position={{
-                        lat: snapshot.restaurant.latitude,
-                        lng: snapshot.restaurant.longitude,
+                <div className="h-[340px] w-full bg-zinc-100 sm:h-[440px]">
+                  {isGoogleMapsConfigured ? (
+                    <GoogleMap
+                      mapId="DEMO_MAP_ID"
+                      defaultCenter={defaultCenter}
+                      defaultZoom={14}
+                      minZoom={5}
+                      restriction={{
+                        latLngBounds: INDIA_BOUNDS,
+                        strictBounds: false,
                       }}
-                      label="R"
-                      bgColor="#18181b"
-                      title={snapshot.restaurant.name}
-                      popupTitle={snapshot.restaurant.name}
-                      popupDetail={snapshot.restaurant.addressLine}
-                    />
-
-                    <PinMarker
-                      position={{
-                        lat: snapshot.order.deliveryLatitude,
-                        lng: snapshot.order.deliveryLongitude,
-                      }}
-                      label="C"
-                      bgColor="#047857"
-                      title="Delivery destination"
-                      popupTitle="Delivery destination"
-                      popupDetail={`${snapshot.order.deliveryAddress}, ${snapshot.order.deliveryCity}`}
-                    />
-
-                    {snapshot.riderLocation && (
-                      <SmoothRiderMarker
-                        targetPosition={{
-                          lat: snapshot.riderLocation.latitude,
-                          lng: snapshot.riderLocation.longitude,
+                      gestureHandling="greedy"
+                      disableDefaultUI={false}
+                      streetViewControl={false}
+                      mapTypeControl={false}
+                      internalUsageAttributionIds={[GMP_ATTRIBUTION_ID]}
+                      className="h-full w-full"
+                    >
+                      <PinMarker
+                        position={{
+                          lat: snapshot.restaurant.latitude,
+                          lng: snapshot.restaurant.longitude,
                         }}
-                        headingDegrees={snapshot.riderLocation.heading}
-                        arrived={arrived || isDelivered}
-                        title={snapshot.rider?.fullName || 'Assigned Courier'}
-                        popupTitle={snapshot.rider?.fullName || 'Assigned Courier'}
-                        popupDetail={`Last GPS: ${new Date(snapshot.riderLocation.recordedAt).toLocaleTimeString()}${
-                          snapshot.riderLocation.speedKmh !== null
-                            ? ` · ${snapshot.riderLocation.speedKmh.toFixed(1)} km/h`
-                            : ''
-                        }`}
+                        label="R"
+                        bgColor="#18181b"
+                        title={snapshot.restaurant.name}
+                        popupTitle={snapshot.restaurant.name}
+                        popupDetail={snapshot.restaurant.addressLine}
                       />
-                    )}
 
-                    <RouteAndTrailLayer
-                      snapshot={snapshot}
-                      recenterSignal={recenterSignal}
-                      onRoadRoute={handleRoadRoute}
-                    />
-                  </GoogleMap>
-                ) : (
-                  <div className="flex h-full flex-col items-center justify-center p-6 text-center text-sm text-zinc-600">
-                    <MapPin className="h-7 w-7 text-zinc-400" aria-hidden="true" />
-                    <p className="mt-2 font-medium text-zinc-800">
-                      Live map view is temporarily unavailable. Your delivery status and ETA continue updating below.
-                    </p>
-                    <p className="mt-1 text-xs text-zinc-500">
-                      Live GPS coordinates and status updates continue below in real time.
-                    </p>
+                      <PinMarker
+                        position={{
+                          lat: snapshot.order.deliveryLatitude,
+                          lng: snapshot.order.deliveryLongitude,
+                        }}
+                        label="C"
+                        bgColor="#047857"
+                        title="Delivery destination"
+                        popupTitle="Delivery destination"
+                        popupDetail={`${snapshot.order.deliveryAddress}, ${snapshot.order.deliveryCity}`}
+                      />
+
+                      {!isDelivered && snapshot.riderLocation && (
+                        <SmoothRiderMarker
+                          targetPosition={{
+                            lat: snapshot.riderLocation.latitude,
+                            lng: snapshot.riderLocation.longitude,
+                          }}
+                          headingDegrees={snapshot.riderLocation.heading}
+                          arrived={arrived}
+                          title={snapshot.rider?.fullName || 'Assigned Courier'}
+                          popupTitle={snapshot.rider?.fullName || 'Assigned Courier'}
+                          popupDetail={`Last GPS: ${formatTimeWithSecondsIst(snapshot.riderLocation.recordedAt)}${
+                            snapshot.riderLocation.speedKmh !== null
+                              ? ` · ${snapshot.riderLocation.speedKmh.toFixed(1)} km/h`
+                              : ''
+                          }`}
+                        />
+                      )}
+
+                      <RouteAndTrailLayer
+                        snapshot={snapshot}
+                        recenterSignal={recenterSignal}
+                        onRoadRoute={handleRoadRoute}
+                      />
+                    </GoogleMap>
+                  ) : (
+                    <div className="flex h-full flex-col items-center justify-center p-6 text-center text-sm text-zinc-600">
+                      <MapPin className="h-7 w-7 text-zinc-400" aria-hidden="true" />
+                      <p className="mt-2 font-medium text-zinc-800">
+                        Live map view is temporarily unavailable. Your delivery status and ETA continue updating below.
+                      </p>
+                      <p className="mt-1 text-xs text-zinc-500">
+                        Live GPS coordinates and status updates continue below in real time.
+                      </p>
+                    </div>
+                  )}
+                </div>
+
+                {!isDelivered && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 px-5 py-3 text-xs text-zinc-600">
+                    <span>
+                      {snapshot.riderLocation ? (
+                        <>
+                          Courier GPS:{' '}
+                          <span className="font-mono tabular-nums text-zinc-900">
+                            {snapshot.riderLocation.latitude.toFixed(5)},{' '}
+                            {snapshot.riderLocation.longitude.toFixed(5)}
+                          </span>
+                          {snapshot.riderLocation.speedKmh !== null && (
+                            <span className="ml-2 font-mono tabular-nums">
+                              · {snapshot.riderLocation.speedKmh.toFixed(1)} km/h
+                            </span>
+                          )}
+                        </>
+                      ) : (
+                        'Waiting for live GPS updates from assigned courier.'
+                      )}
+                    </span>
+                    <span className="font-mono tabular-nums text-zinc-500">
+                      Updated {formatAgeSeconds(snapshot.riderLocation?.recordedAt || snapshot.lastUpdatedAt, nowMs)}
+                    </span>
                   </div>
                 )}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 px-5 py-3 text-xs text-zinc-600">
-                <span>
-                  {snapshot.riderLocation ? (
-                    <>
-                      Courier GPS:{' '}
-                      <span className="font-mono tabular-nums text-zinc-900">
-                        {snapshot.riderLocation.latitude.toFixed(5)},{' '}
-                        {snapshot.riderLocation.longitude.toFixed(5)}
-                      </span>
-                      {snapshot.riderLocation.speedKmh !== null && (
-                        <span className="ml-2 font-mono tabular-nums">
-                          · {snapshot.riderLocation.speedKmh.toFixed(1)} km/h
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    'Waiting for live GPS updates from assigned courier.'
-                  )}
-                </span>
-                <span className="font-mono tabular-nums text-zinc-500">
-                  Updated {formatAgeSeconds(snapshot.riderLocation?.recordedAt || snapshot.lastUpdatedAt, nowMs)}
-                </span>
-              </div>
-            </section>
+              </section>
+            )}
 
             {(user?.role === 'CUSTOMER' || user?.role === 'ADMIN') && (
               <OrderTrackingChat
@@ -1122,18 +1224,29 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
 
           <div className="space-y-6 lg:col-span-4">
             <section className="rounded-xl border border-zinc-200 bg-white p-5">
-              <p className="text-xs font-medium text-zinc-500">Estimated Arrival</p>
+              <p className="text-xs font-medium text-zinc-500">
+                {isDelivered
+                  ? 'Delivery Completed'
+                  : isCancelled
+                    ? 'Order Status'
+                    : 'Estimated Arrival'}
+              </p>
               <p
                 className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
-                  arrived || isDelivered ? 'text-emerald-700' : 'text-[#101828]'
+                  arrived || isDelivered ? 'text-emerald-700' : isCancelled ? 'text-red-700' : 'text-[#101828]'
                 }`}
               >
                 {etaHeadline}
               </p>
-              {liveRemainingKm !== null && !isCancelled && (
+              {etaArrivalClock && (
+                <p className="mt-1 font-mono text-xs font-medium tabular-nums text-zinc-700">
+                  Expected around {etaArrivalClock}
+                </p>
+              )}
+              {liveRemainingKm !== null && !isCancelled && !isDelivered && (
                 <p className="mt-1 font-mono text-xs tabular-nums text-zinc-600">
                   {liveRemainingKm.toFixed(2)} km remaining
-                  {!isDelivered && roadRoute && snapshot.order.status !== 'PICKED_UP'
+                  {roadRoute && snapshot.order.status !== 'PICKED_UP'
                     ? ' (road route)'
                     : ''}
                 </p>
@@ -1143,31 +1256,42 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
                   ? 'Rider has arrived at your doorstep. Automatic delivery completion in progress.'
                   : isDelivered
                     ? 'Order has been delivered automatically.'
-                    : 'Synchronized live from courier GPS updates and route geometry.'}
+                    : isCancelled
+                      ? 'This order is no longer active.'
+                      : 'Updated live using current India time (IST) and courier GPS.'}
               </p>
 
-              <div className="mt-4 border-t border-zinc-200 pt-3 text-xs">
+              <div className="mt-4 space-y-1.5 border-t border-zinc-200 pt-3 text-xs">
+                {!isDelivered && !isCancelled && (
+                  <div className="flex items-center justify-between text-zinc-600">
+                    <span>Current time</span>
+                    <span className="font-mono tabular-nums text-zinc-900">
+                      {formatTimeWithSecondsIst(nowMs)}
+                    </span>
+                  </div>
+                )}
+                {isDelivered && snapshot.order.deliveredAt ? (
+                  <div className="flex items-center justify-between text-zinc-600">
+                    <span>Delivered at</span>
+                    <span className="font-mono tabular-nums text-zinc-900">
+                      {formatTimeIst(snapshot.order.deliveredAt)}
+                    </span>
+                  </div>
+                ) : !isCancelled ? (
+                  <div className="flex items-center justify-between text-zinc-600">
+                    <span>Last location update</span>
+                    <span className="font-mono tabular-nums text-zinc-900">
+                      {snapshot.riderLocation
+                        ? formatTimeWithSecondsIst(snapshot.riderLocation.recordedAt)
+                        : 'Pending GPS'}
+                    </span>
+                  </div>
+                ) : null}
                 <div className="flex items-center justify-between text-zinc-600">
-                  <span>Last location update</span>
-                  <span className="font-mono tabular-nums text-zinc-900">
-                    {snapshot.riderLocation
-                      ? new Date(snapshot.riderLocation.recordedAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          second: '2-digit',
-                        })
-                      : 'Pending GPS'}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex items-center justify-between text-zinc-600">
                   <span>Last order update</span>
                   <span className="font-mono tabular-nums text-zinc-900">
                     {snapshot.lastUpdatedAt
-                      ? new Date(snapshot.lastUpdatedAt).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                          second: '2-digit',
-                        })
+                      ? formatTimeWithSecondsIst(snapshot.lastUpdatedAt)
                       : '—'}
                   </span>
                 </div>
@@ -1200,6 +1324,8 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
                     </p>
                   </div>
                 </div>
+              ) : isCancelled ? (
+                <p className="mt-2 text-xs text-zinc-500">No delivery partner was assigned.</p>
               ) : (
                 <div className="mt-2 flex items-center gap-2 text-xs text-zinc-500">
                   <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-[#E53935]" aria-hidden="true" />
@@ -1218,7 +1344,7 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
                     <p className="font-semibold">Order Cancelled</p>
                     {snapshot.order.cancelledAt && (
                       <p className="mt-0.5 font-mono tabular-nums text-zinc-500">
-                        {new Date(snapshot.order.cancelledAt).toLocaleString()}
+                        {formatDateTimeIst(snapshot.order.cancelledAt)}
                       </p>
                     )}
                   </div>
@@ -1274,10 +1400,7 @@ export function LiveTrackingView({ orderId, onBack }: LiveTrackingViewProps) {
                         </div>
                         {matchingHistory && (
                           <span className="shrink-0 font-mono tabular-nums text-zinc-500">
-                            {new Date(matchingHistory.createdAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })}
+                            {formatTimeIst(matchingHistory.createdAt)}
                           </span>
                         )}
                       </li>

@@ -51,6 +51,109 @@ const externalCache = new Map<string, CacheEntry<DiscoveredRestaurant[]>>();
 const EXTERNAL_CACHE_TTL_MS = 120_000;
 const MAX_CACHE_ENTRIES = 120;
 
+interface CatalogSnapshot {
+  dbRows: Array<{
+    id: string;
+    name: string;
+    slug: string;
+    cuisine: string;
+    description: string;
+    imageUrl: string;
+    addressLine: string;
+    city: string;
+    postalCode: string;
+    latitude: string;
+    longitude: string;
+    isOpen: boolean;
+    avgPrepTimeMinutes: number;
+    deliveryFee: string;
+  }>;
+  itemsByRestaurant: Map<
+    string,
+    Array<{
+      id: string;
+      restaurantId: string;
+      category: string;
+      name: string;
+      description: string;
+      price: string;
+      imageUrl: string;
+      isVegetarian: boolean;
+      isAvailable: boolean;
+      preparationTimeMinutes: number;
+    }>
+  >;
+}
+
+const CATALOG_CACHE_TTL_MS = 45_000;
+let catalogCache: CacheEntry<CatalogSnapshot> | null = null;
+let catalogInFlight: Promise<CatalogSnapshot> | null = null;
+
+async function loadCatalogSnapshot(): Promise<CatalogSnapshot> {
+  if (catalogCache && Date.now() <= catalogCache.expiresAt) {
+    return catalogCache.value;
+  }
+  if (catalogInFlight) return catalogInFlight;
+
+  catalogInFlight = (async () => {
+    const dbRows = await db
+      .select({
+        id: restaurants.id,
+        name: restaurants.name,
+        slug: restaurants.slug,
+        cuisine: restaurants.cuisine,
+        description: restaurants.description,
+        imageUrl: restaurants.imageUrl,
+        addressLine: restaurants.addressLine,
+        city: restaurants.city,
+        postalCode: restaurants.postalCode,
+        latitude: restaurants.latitude,
+        longitude: restaurants.longitude,
+        isOpen: restaurants.isOpen,
+        avgPrepTimeMinutes: restaurants.avgPrepTimeMinutes,
+        deliveryFee: restaurants.deliveryFee,
+      })
+      .from(restaurants)
+      .where(eq(restaurants.isActive, true))
+      .orderBy(asc(restaurants.name));
+
+    const itemsByRestaurant = new Map<string, CatalogSnapshot['itemsByRestaurant'] extends Map<string, infer V> ? V : never>();
+    if (dbRows.length > 0) {
+      const ids = dbRows.map((r) => r.id);
+      const items = await db
+        .select({
+          id: foodItems.id,
+          restaurantId: foodItems.restaurantId,
+          category: foodItems.category,
+          name: foodItems.name,
+          description: foodItems.description,
+          price: foodItems.price,
+          imageUrl: foodItems.imageUrl,
+          isVegetarian: foodItems.isVegetarian,
+          isAvailable: foodItems.isAvailable,
+          preparationTimeMinutes: foodItems.preparationTimeMinutes,
+        })
+        .from(foodItems)
+        .where(and(inArray(foodItems.restaurantId, ids), eq(foodItems.isAvailable, true)))
+        .orderBy(asc(foodItems.displayOrder), asc(foodItems.name));
+
+      for (const item of items) {
+        const list = itemsByRestaurant.get(item.restaurantId) ?? [];
+        list.push(item);
+        itemsByRestaurant.set(item.restaurantId, list);
+      }
+    }
+
+    const snapshot: CatalogSnapshot = { dbRows, itemsByRestaurant };
+    catalogCache = { expiresAt: Date.now() + CATALOG_CACHE_TTL_MS, value: snapshot };
+    return snapshot;
+  })().finally(() => {
+    catalogInFlight = null;
+  });
+
+  return catalogInFlight;
+}
+
 function getCachedExternal(key: string): DiscoveredRestaurant[] | null {
   const entry = externalCache.get(key);
   if (!entry) return null;
@@ -481,57 +584,20 @@ export async function discoverRestaurants(
     };
   }
 
-  // 1. Always load verified, orderable partner kitchens and their live menus from PostgreSQL.
-  const dbRows = await db
-    .select({
-      id: restaurants.id,
-      name: restaurants.name,
-      slug: restaurants.slug,
-      cuisine: restaurants.cuisine,
-      description: restaurants.description,
-      imageUrl: restaurants.imageUrl,
-      addressLine: restaurants.addressLine,
-      city: restaurants.city,
-      postalCode: restaurants.postalCode,
-      latitude: restaurants.latitude,
-      longitude: restaurants.longitude,
-      isOpen: restaurants.isOpen,
-      avgPrepTimeMinutes: restaurants.avgPrepTimeMinutes,
-      deliveryFee: restaurants.deliveryFee,
-    })
-    .from(restaurants)
-    .where(eq(restaurants.isActive, true))
-    .orderBy(asc(restaurants.name));
+  // 1. Always load verified, orderable partner kitchens and their live menus (short 45s snapshot cache).
+  const { dbRows, itemsByRestaurant } = await loadCatalogSnapshot();
 
   const menuByRestaurant = new Map<string, DiscoveredMenuItem[]>();
-  if (dbRows.length > 0) {
-    const ids = dbRows.map((r) => r.id);
-    const items = await db
-      .select({
-        id: foodItems.id,
-        restaurantId: foodItems.restaurantId,
-        category: foodItems.category,
-        name: foodItems.name,
-        description: foodItems.description,
-        price: foodItems.price,
-        imageUrl: foodItems.imageUrl,
-        isVegetarian: foodItems.isVegetarian,
-        isAvailable: foodItems.isAvailable,
-        preparationTimeMinutes: foodItems.preparationTimeMinutes,
-      })
-      .from(foodItems)
-      .where(and(inArray(foodItems.restaurantId, ids), eq(foodItems.isAvailable, true)))
-      .orderBy(asc(foodItems.displayOrder), asc(foodItems.name));
-
-    const restLookup = new Map(dbRows.map((r) => [r.id, r]));
-    for (const item of items) {
-      const rest = restLookup.get(item.restaurantId);
-      if (!rest) continue;
-      const dist =
-        userLat !== null && userLng !== null
-          ? haversineDistanceKm(userLat, userLng, Number(rest.latitude), Number(rest.longitude))
-          : null;
-      const entry: DiscoveredMenuItem = {
+  for (const rest of dbRows) {
+    const rawItems = itemsByRestaurant.get(rest.id);
+    if (!rawItems || rawItems.length === 0) continue;
+    const dist =
+      userLat !== null && userLng !== null
+        ? haversineDistanceKm(userLat, userLng, Number(rest.latitude), Number(rest.longitude))
+        : null;
+    menuByRestaurant.set(
+      rest.id,
+      rawItems.map((item) => ({
         id: item.id,
         restaurantId: item.restaurantId,
         restaurantSlug: rest.slug,
@@ -547,11 +613,8 @@ export async function discoverRestaurants(
         isAvailable: item.isAvailable,
         preparationTimeMinutes: item.preparationTimeMinutes,
         distanceKm: dist,
-      };
-      const list = menuByRestaurant.get(item.restaurantId) ?? [];
-      list.push(entry);
-      menuByRestaurant.set(item.restaurantId, list);
-    }
+      })),
+    );
   }
 
   const allPartnerCandidates: DiscoveredRestaurant[] = dbRows
@@ -633,16 +696,15 @@ export async function discoverRestaurants(
 
   if (includeExternal && userLat !== null && userLng !== null) {
     const serverKey = getServerGooglePlacesKey();
-    const cacheKey = `${userLat.toFixed(3)},${userLng.toFixed(3)}:${radiusKm}:${q.toLowerCase()}:${cuisineFilter}:${serverKey ? 'gp' : 'osm'}`;
-    const cached = getCachedExternal(cacheKey);
+    const areaKey = `${userLat.toFixed(3)},${userLng.toFixed(3)}:${radiusKm}`;
 
-    if (cached) {
-      rawExternal = cached;
-      externalStatus = 'ok';
-      providers.push(serverKey ? 'google_places' : 'openstreetmap');
-    } else {
-      try {
-        if (serverKey) {
+    try {
+      if (serverKey) {
+        const gpKey = `${areaKey}:${q.toLowerCase()}:${cuisineFilter}:gp`;
+        const cachedGp = getCachedExternal(gpKey);
+        if (cachedGp) {
+          rawExternal = cachedGp;
+        } else {
           rawExternal = await fetchExternalViaGooglePlaces({
             lat: userLat,
             lng: userLng,
@@ -651,53 +713,73 @@ export async function discoverRestaurants(
             apiKey: serverKey,
             maxResults: maxExternal,
           });
-          providers.push('google_places');
-        } else {
-          // Run Overpass nearby search (and Nominatim text search if a specific query is given).
-          const tasks: Array<Promise<DiscoveredRestaurant[]>> = [
+          setCachedExternal(gpKey, rawExternal);
+        }
+        providers.push('google_places');
+        externalStatus = 'ok';
+      } else {
+        // Cache Overpass strictly by area + radius so keyword/cuisine refinements reuse it instantly.
+        const osmAreaKey = `${areaKey}:osm-area`;
+        const cachedArea = getCachedExternal(osmAreaKey);
+        const queryTerm = q.length >= 2 ? q : '';
+        const nomKey = queryTerm ? `${areaKey}:${queryTerm.toLowerCase()}:nom` : '';
+        const cachedNom = queryTerm ? getCachedExternal(nomKey) : [];
+
+        const tasks: Array<Promise<{ kind: 'area' | 'nom'; rows: DiscoveredRestaurant[] }>> = [];
+        if (!cachedArea) {
+          tasks.push(
             fetchExternalViaOverpass({
               lat: userLat,
               lng: userLng,
               radiusKm,
               maxResults: 40,
-            }),
-          ];
-          if (q && q.length >= 2) {
-            tasks.push(
-              fetchExternalViaNominatim({
-                lat: userLat,
-                lng: userLng,
-                radiusKm,
-                q,
-              }),
-            );
-          }
+            }).then((rows) => ({ kind: 'area', rows })),
+          );
+        }
+        if (queryTerm && cachedNom === null) {
+          tasks.push(
+            fetchExternalViaNominatim({
+              lat: userLat,
+              lng: userLng,
+              radiusKm,
+              q: queryTerm,
+            }).then((rows) => ({ kind: 'nom', rows })),
+          );
+        }
+
+        let areaRows = cachedArea ?? [];
+        let nomRows = cachedNom ?? [];
+        let anyOk = cachedArea !== null || (queryTerm ? cachedNom !== null : false);
+
+        if (tasks.length > 0) {
           const settled = await Promise.allSettled(tasks);
-          const merged: DiscoveredRestaurant[] = [];
-          let anyOk = false;
           for (const res of settled) {
             if (res.status === 'fulfilled') {
               anyOk = true;
-              merged.push(...res.value);
+              if (res.value.kind === 'area') {
+                areaRows = res.value.rows;
+                setCachedExternal(osmAreaKey, areaRows);
+              } else {
+                nomRows = res.value.rows;
+                setCachedExternal(nomKey, nomRows);
+              }
             }
           }
-          if (!anyOk) {
-            throw new Error('ALL_EXTERNAL_PROVIDERS_FAILED');
-          }
-          rawExternal = merged;
-          providers.push('openstreetmap');
         }
 
-        // Strict cache stores all external venues for this location+radius before query filtering.
-        setCachedExternal(cacheKey, rawExternal);
+        if (!anyOk) {
+          throw new Error('ALL_EXTERNAL_PROVIDERS_FAILED');
+        }
+        rawExternal = nomRows.length > 0 ? [...areaRows, ...nomRows] : areaRows;
+        providers.push('openstreetmap');
         externalStatus = 'ok';
-      } catch (err) {
-        console.warn(
-          '[discoverRestaurants] External discovery unavailable:',
-          err instanceof Error ? err.message : String(err),
-        );
-        externalStatus = 'unavailable';
       }
+    } catch (err) {
+      console.warn(
+        '[discoverRestaurants] External discovery unavailable:',
+        err instanceof Error ? err.message : String(err),
+      );
+      externalStatus = 'unavailable';
     }
   }
 

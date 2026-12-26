@@ -15,6 +15,7 @@ import {
 import { apiClient, getApiErrorMessage } from '../lib/http';
 import { useToast } from '../context/ToastContext';
 import { formatInr } from '../lib/nearby-booking';
+import { formatTimeIst } from '../lib/time';
 import type { OrderDetail } from '../types';
 
 const DISPLAY_STAGES = [
@@ -123,15 +124,26 @@ export function OrderDetailPage() {
     void loadDetail(Boolean(matchingInitial));
   }, [loadDetail, matchingInitial]);
 
-  // Poll rapidly (1.5s) while waiting for rider assignment, then every 3s until delivered/cancelled.
+  // Poll while tab is visible: 2s waiting for rider assignment, 4s once assigned until delivered/cancelled.
   useEffect(() => {
     if (!order) return;
     if (order.status === 'DELIVERED' || order.status === 'CANCELLED') return;
-    const intervalMs = !order.rider ? 1500 : 3000;
+    const intervalMs = !order.rider ? 2000 : 4000;
     const timer = window.setInterval(() => {
-      void loadDetail(true);
+      if (document.visibilityState === 'visible') {
+        void loadDetail(true);
+      }
     }, intervalMs);
-    return () => window.clearInterval(timer);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void loadDetail(true);
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [order, loadDetail]);
 
   const handleCancel = async () => {
@@ -288,11 +300,11 @@ export function OrderDetailPage() {
             </div>
           </div>
           <Link
-            to={`/orders/${order.id}/track`}
+            to={`/assistant?orderId=${encodeURIComponent(order.id)}`}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-700 px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-emerald-800"
           >
-            <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-            View delivery route
+            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+            Order assistant
           </Link>
         </div>
       )}
@@ -395,13 +407,15 @@ export function OrderDetailPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Link
-            to={`/orders/${order.id}/track`}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#C62828]"
-          >
-            <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
-            Track live
-          </Link>
+          {order.status !== 'DELIVERED' && order.status !== 'CANCELLED' && (
+            <Link
+              to={`/orders/${order.id}/track`}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#E53935] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#C62828]"
+            >
+              <MapPin className="h-3.5 w-3.5" aria-hidden="true" />
+              Track live
+            </Link>
+          )}
           <Link
             to={`/assistant?orderId=${encodeURIComponent(order.id)}`}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#101828] transition-colors hover:bg-slate-50"
@@ -528,12 +542,14 @@ export function OrderDetailPage() {
                       {order.rider.vehicleType} · {order.rider.availabilityStatus.replaceAll('_', ' ')}
                     </p>
                   </div>
-                  <Link
-                    to={`/orders/${order.id}/track`}
-                    className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#101828] transition-colors hover:bg-slate-100"
-                  >
-                    Live map
-                  </Link>
+                  {order.status !== 'DELIVERED' && order.status !== 'CANCELLED' && (
+                    <Link
+                      to={`/orders/${order.id}/track`}
+                      className="shrink-0 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-[#101828] transition-colors hover:bg-slate-100"
+                    >
+                      Live map
+                    </Link>
+                  )}
                 </div>
               ) : (
                 <div className="mt-3 flex items-center gap-2 text-sm text-slate-600">
@@ -604,10 +620,7 @@ export function OrderDetailPage() {
                       </div>
                       {note && (
                         <span className="shrink-0 font-mono text-xs tabular-nums text-slate-500">
-                          {new Date(note.createdAt).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
+                          {formatTimeIst(note.createdAt)}
                         </span>
                       )}
                     </li>

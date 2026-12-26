@@ -250,12 +250,13 @@ export function NearbyPlacesSection({
   const lat = location?.latitude ?? null;
   const lng = location?.longitude ?? null;
 
-  const fetchUnifiedDiscovery = useCallback(async () => {
+  const fetchUnifiedDiscovery = useCallback(async (signal?: AbortSignal) => {
     if (lat === null || lng === null) return;
     setLoading(true);
     setError(null);
     try {
       const res = await apiClient.get<DiscoverApiResponse>('/api/restaurants/discover', {
+        signal,
         params: {
           lat,
           lng,
@@ -263,11 +264,21 @@ export function NearbyPlacesSection({
           ...(debouncedQuery ? { q: debouncedQuery } : {}),
         },
       });
-      setBackendData(res.data);
-    } catch {
+      if (!signal?.aborted) {
+        setBackendData(res.data);
+      }
+    } catch (err: unknown) {
+      if (
+        signal?.aborted ||
+        (typeof err === 'object' && err !== null && 'code' in err && (err as { code?: string }).code === 'ERR_CANCELED')
+      ) {
+        return;
+      }
       setError('Unable to discover nearby restaurants right now. Please try again.');
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) {
+        setLoading(false);
+      }
     }
   }, [lat, lng, effectiveRadiusKm, debouncedQuery]);
 
@@ -277,7 +288,11 @@ export function NearbyPlacesSection({
       setClientGooglePlaces([]);
       return;
     }
-    void fetchUnifiedDiscovery();
+    const controller = new AbortController();
+    void fetchUnifiedDiscovery(controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [lat, lng, effectiveRadiusKm, debouncedQuery, refreshToken, fetchUnifiedDiscovery]);
 
   const handleClientGoogleResults = useCallback((places: DiscoveredRestaurant[]) => {

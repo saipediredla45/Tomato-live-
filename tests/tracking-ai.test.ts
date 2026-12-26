@@ -20,7 +20,9 @@ import {
   analyzeOrderDelay,
   buildFactualFallbackAnswer,
   classifyTrackingQuestion,
+  formatTimeIst,
   resolveConfiguredAiModel,
+  shouldUseLlmForTrackingQuestion,
   type OrderTrackingFactSheet,
 } from '../src/lib/tracking-ai.ts';
 import {
@@ -117,6 +119,15 @@ describe('AI tracking assistant unit tests', () => {
     assert.match(buildFactualFallbackAnswer('Has my rider picked up my food?', facts), /Yes.*Sam/i);
     assert.match(buildFactualFallbackAnswer('What is my estimated delivery time?', facts), /8 min.*approx/i);
     assert.match(buildFactualFallbackAnswer('Why is my order late?', facts), /no delay recorded/i);
+    assert.ok(!buildFactualFallbackAnswer('What is my estimated delivery time?', facts).toLowerCase().includes('straight-line'));
+    assert.ok(!buildFactualFallbackAnswer('Has my rider picked up my food?', facts).includes('UTC'));
+    assert.match(formatTimeIst('2026-12-22T07:30:00.000Z'), /1:00\s*PM\s*IST/i);
+
+    assert.equal(shouldUseLlmForTrackingQuestion('Where is my order?'), false);
+    assert.equal(shouldUseLlmForTrackingQuestion('Why is my order late?'), false);
+    assert.equal(shouldUseLlmForTrackingQuestion('Has my rider picked up my food?'), false);
+    assert.equal(shouldUseLlmForTrackingQuestion('What is my estimated delivery time?'), false);
+    assert.equal(shouldUseLlmForTrackingQuestion('Can you summarize my items and tell me what I should expect next?'), true);
   });
 });
 

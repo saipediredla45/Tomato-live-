@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, MapPin, RefreshCw, Search } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/http';
 import { formatInr } from '../lib/nearby-booking';
+import { formatDateTimeIst } from '../lib/time';
 import type { OrderSummary } from '../types';
 
 const FILTERS = ['ALL', 'PLACED', 'ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED'] as const;
@@ -168,7 +169,7 @@ export function OrderHistoryPage() {
                     {order.status.replace('_', ' ')}
                   </td>
                   <td className="px-5 py-3.5 font-mono text-xs tabular-nums text-slate-500">
-                    {new Date(order.createdAt).toLocaleDateString()}
+                    {formatDateTimeIst(order.createdAt)}
                   </td>
                   <td className="px-5 py-3.5 text-right font-mono text-xs font-semibold tabular-nums text-[#101828]">
                     {formatInr(order.totalAmount)}

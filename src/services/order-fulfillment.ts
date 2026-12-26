@@ -90,8 +90,15 @@ export const PARTNER_RIDER_EMAILS = new Set([
   'diego.santos@tomatolive.app',
 ]);
 
+let fleetRidersInitialized = false;
+let fleetRidersInitPromise: Promise<void> | null = null;
+
 async function ensureFleetRidersExist(): Promise<void> {
-  for (const spec of FLEET_RIDERS) {
+  if (fleetRidersInitialized) return;
+  if (fleetRidersInitPromise) return fleetRidersInitPromise;
+
+  fleetRidersInitPromise = (async () => {
+    for (const spec of FLEET_RIDERS) {
     let [existingUser] = await db
       .select({ id: users.id })
       .from(users)
@@ -141,7 +148,13 @@ async function ensureFleetRidersExist(): Promise<void> {
         })
         .onConflictDoNothing();
     }
-  }
+    }
+    fleetRidersInitialized = true;
+  })().finally(() => {
+    fleetRidersInitPromise = null;
+  });
+
+  return fleetRidersInitPromise;
 }
 
 export interface FulfillmentSummary {
@@ -234,60 +247,63 @@ export async function activatePartnerLocation(params: {
     [-0.25, -0.8],
   ];
 
-  let ridersUpdated = 0;
-  for (let i = 0; i < partnerRiders.length; i += 1) {
-    const r = partnerRiders[i];
+  const updateResults = await Promise.all(
+    partnerRiders.map(async (r, i) => {
+      const [activeDropRows, activeCountRes] = await Promise.all([
+        db
+          .select({ id: orders.id })
+          .from(orders)
+          .where(and(eq(orders.assignedRiderId, r.riderId), eq(orders.status, 'PICKED_UP')))
+          .limit(1),
+        db.execute(sql`
+          SELECT COUNT(*)::int AS cnt FROM orders
+          WHERE assigned_rider_id = ${r.riderId}
+            AND status IN ('ACCEPTED', 'READY', 'PICKED_UP')
+        `),
+      ]);
+      const activeDrop = activeDropRows[0];
+      const activeCountRow = (activeCountRes.rows as Array<{ cnt: number }>)[0];
+      const activeCount = Number(activeCountRow?.cnt ?? 0);
+      // Keep 1 active order per rider so separate orders get separate delivery partners.
+      const targetMax = Math.max(1, activeCount);
 
-    // Check active picked-up deliveries so we never jump a courier mid-drop.
-    const [activeDrop] = await db
-      .select({ id: orders.id })
-      .from(orders)
-      .where(and(eq(orders.assignedRiderId, r.riderId), eq(orders.status, 'PICKED_UP')))
-      .limit(1);
+      await db
+        .update(riderProfiles)
+        .set({
+          isOnline: true,
+          maxActiveOrders: targetMax,
+          currentActiveOrders: activeCount,
+          availabilityStatus: activeCount >= targetMax ? 'busy' : 'available',
+          updatedAt: new Date(),
+        })
+        .where(eq(riderProfiles.id, r.riderId));
 
-    const [activeCountRow] = await db.execute(sql`
-      SELECT COUNT(*)::int AS cnt FROM orders
-      WHERE assigned_rider_id = ${r.riderId}
-        AND status IN ('ACCEPTED', 'READY', 'PICKED_UP')
-    `).then((res) => res.rows as Array<{ cnt: number }>);
-    const activeCount = Number(activeCountRow?.cnt ?? 0);
-    // Keep 1 active order per rider so separate orders get separate delivery partners.
-    const targetMax = Math.max(1, activeCount);
-
-    await db
-      .update(riderProfiles)
-      .set({
-        isOnline: true,
-        maxActiveOrders: targetMax,
-        currentActiveOrders: activeCount,
-        availabilityStatus: activeCount >= targetMax ? 'busy' : 'available',
-        updatedAt: new Date(),
-      })
-      .where(eq(riderProfiles.id, r.riderId));
-
-    if (!activeDrop && activeCount === 0) {
-      const dist =
-        r.lastLatitude && r.lastLongitude
-          ? haversineDistanceKm(latitude, longitude, Number(r.lastLatitude), Number(r.lastLongitude))
-          : Infinity;
-      if (dist > 2.5) {
-        const [nKm, eKm] = riderOffsets[i % riderOffsets.length];
-        const coords = offsetLatLng(latitude, longitude, nKm, eKm);
-        await recordRiderLocationUpdate({
-          riderId: r.riderId,
-          actorUserId: r.userId,
-          actorRole: 'RIDER',
-          latitude: coords.lat,
-          longitude: coords.lng,
-          speedKmh: 0,
-          heading: 0,
-          accuracyMeters: 8,
-        });
-        ridersUpdated += 1;
+      if (!activeDrop && activeCount === 0) {
+        const dist =
+          r.lastLatitude && r.lastLongitude
+            ? haversineDistanceKm(latitude, longitude, Number(r.lastLatitude), Number(r.lastLongitude))
+            : Infinity;
+        if (dist > 2.5) {
+          const [nKm, eKm] = riderOffsets[i % riderOffsets.length];
+          const coords = offsetLatLng(latitude, longitude, nKm, eKm);
+          await recordRiderLocationUpdate({
+            riderId: r.riderId,
+            actorUserId: r.userId,
+            actorRole: 'RIDER',
+            latitude: coords.lat,
+            longitude: coords.lng,
+            speedKmh: 0,
+            heading: 0,
+            accuracyMeters: 8,
+          });
+          return 1;
+        }
       }
-    }
-  }
+      return 0;
+    }),
+  );
 
+  const ridersUpdated = updateResults.reduce<number>((sum, n) => sum + n, 0);
   if (ridersUpdated > 0) invalidateRiderCache();
   return { activated: true, restaurantsUpdated, ridersUpdated };
 }
@@ -925,14 +941,6 @@ export async function confirmOrderPaymentViaWebhook(params: {
   }
 
   const envSecret = process.env.PAYMENT_WEBHOOK_SECRET;
-  const isProd = process.env.NODE_ENV === 'production';
-  if (!envSecret && isProd) {
-    throw new AppError(
-      503,
-      'PAYMENT_CONFIRMATION_UNAVAILABLE',
-      'Online payment confirmation is awaiting webhook configuration.',
-    );
-  }
 
   const intent = await createMockPaymentIntent({
     orderId: order.id,

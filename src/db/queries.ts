@@ -1879,7 +1879,8 @@ export async function listCustomerOrders(customerId: string) {
       .from(orders)
       .innerJoin(restaurants, eq(orders.restaurantId, restaurants.id))
       .where(eq(orders.customerId, customerId))
-      .orderBy(desc(orders.createdAt));
+      .orderBy(desc(orders.createdAt))
+      .limit(50);
   } catch (error) {
     wrapDbError('List orders failed', error);
   }

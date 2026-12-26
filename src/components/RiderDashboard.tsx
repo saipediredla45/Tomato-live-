@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { formatInr } from '../lib/nearby-booking';
+import { formatDateTimeIst, formatTimeWithSecondsIst } from '../lib/time';
 import {
   Bell,
   Bike,
@@ -600,11 +601,7 @@ export function RiderDashboard() {
             <p className="text-xs text-zinc-500">Last GPS update</p>
             <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-zinc-900">
               {profile.lastLocationAt
-                ? new Date(profile.lastLocationAt).toLocaleTimeString([], {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit',
-                  })
+                ? formatTimeWithSecondsIst(profile.lastLocationAt)
                 : 'Not recorded'}
             </p>
             <p className="mt-1 text-xs text-zinc-500">
@@ -1074,9 +1071,7 @@ export function RiderDashboard() {
                     {order.deliveryCity}
                   </p>
                   <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-500">
-                    {new Date(
-                      order.deliveredAt || order.cancelledAt || order.createdAt,
-                    ).toLocaleString()}
+                    {formatDateTimeIst(order.deliveredAt || order.cancelledAt || order.createdAt)}
                   </p>
                 </div>
               ))}

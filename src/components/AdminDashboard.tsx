@@ -10,6 +10,7 @@ import {
   Users,
 } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/http';
+import { formatTimeWithSecondsIst } from '../lib/time';
 import { useToast } from '../context/ToastContext';
 import { USER_ROLES, type UserRole } from '../lib/roles';
 import type { AdminAnalytics, AuthUser } from '../types';
@@ -300,7 +301,7 @@ export function AdminDashboard({ currentUserId, onRefreshSelf }: AdminDashboardP
             <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
               <h2 className="text-base font-semibold text-[#101828]">Recent platform orders</h2>
               <span className="text-xs text-slate-500">
-                Updated {new Date(analytics.generatedAt).toLocaleTimeString()}
+                Updated {formatTimeWithSecondsIst(analytics.generatedAt)}
               </span>
             </div>
             <div className="overflow-x-auto">

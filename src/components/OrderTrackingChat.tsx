@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { Bot, Loader2, Send, User } from 'lucide-react';
+import { Bot, Loader2, RotateCcw, Send, User } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/http';
 
 interface OrderTrackingChatProps {
@@ -22,39 +22,57 @@ const SUGGESTED_QUESTIONS = [
   'What is my estimated delivery time?',
 ] as const;
 
+function buildWelcomeMessage(orderNumber?: string): ChatMessage {
+  return {
+    id: `welcome-${Date.now()}`,
+    role: 'assistant',
+    text: `Ask about ${orderNumber ? `order ${orderNumber}` : 'this order'} for live status, courier updates, or arrival times in IST.`,
+    source: 'fallback',
+    createdAt: new Date().toISOString(),
+  };
+}
+
 export function OrderTrackingChat({ orderId, orderNumber }: OrderTrackingChatProps) {
-  const [messages, setMessages] = useState<ChatMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: `Ask about ${orderNumber ? `order ${orderNumber}` : 'this order'} for live status, courier location, or arrival updates.`,
-      source: 'fallback',
-      createdAt: new Date().toISOString(),
-    },
+  const [messages, setMessages] = useState<ChatMessage[]>(() => [
+    buildWelcomeMessage(orderNumber),
   ]);
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [failedQuestion, setFailedQuestion] = useState<string | null>(null);
   const listEndRef = useRef<HTMLDivElement | null>(null);
+  const prevOrderIdRef = useRef(orderId);
+
+  useEffect(() => {
+    if (prevOrderIdRef.current !== orderId) {
+      prevOrderIdRef.current = orderId;
+      setMessages([buildWelcomeMessage(orderNumber)]);
+      setInput('');
+      setError(null);
+      setFailedQuestion(null);
+    }
+  }, [orderId, orderNumber]);
 
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [messages, isLoading]);
 
-  async function submitQuestion(rawQuestion: string) {
+  async function submitQuestion(rawQuestion: string, options?: { isRetry?: boolean }) {
     const question = rawQuestion.trim();
     if (!question || isLoading) return;
 
     setError(null);
-    setInput('');
-
-    const userMessage: ChatMessage = {
-      id: `user-${Date.now()}`,
-      role: 'user',
-      text: question,
-      createdAt: new Date().toISOString(),
-    };
-    setMessages((prev) => [...prev, userMessage]);
+    setFailedQuestion(null);
+    if (!options?.isRetry) {
+      setInput('');
+      const userMessage: ChatMessage = {
+        id: `user-${Date.now()}`,
+        role: 'user',
+        text: question,
+        createdAt: new Date().toISOString(),
+      };
+      setMessages((prev) => [...prev, userMessage]);
+    }
     setIsLoading(true);
 
     try {
@@ -62,7 +80,11 @@ export function OrderTrackingChat({ orderId, orderNumber }: OrderTrackingChatPro
         answer?: string;
         source?: 'ai' | 'fallback';
         generatedAt?: string;
-      }>('/api/ai/track/ask', { orderId, question });
+      }>(
+        '/api/ai/track/ask',
+        { orderId, question },
+        { timeout: 10_000 },
+      );
 
       const body = response.data;
       if (!body?.answer) {
@@ -80,6 +102,7 @@ export function OrderTrackingChat({ orderId, orderNumber }: OrderTrackingChatPro
         },
       ]);
     } catch (err) {
+      setFailedQuestion(question);
       setError(getApiErrorMessage(err, 'Unable to answer right now. Please try again.'));
     } finally {
       setIsLoading(false);
@@ -141,9 +164,9 @@ export function OrderTrackingChat({ orderId, orderNumber }: OrderTrackingChatPro
               }`}
             >
               <p className="whitespace-pre-wrap">{msg.text}</p>
-              {msg.role === 'assistant' && msg.id !== 'welcome' && (
+              {msg.role === 'assistant' && !msg.id.startsWith('welcome') && (
                 <p className="mt-1.5 text-[11px] text-zinc-500">
-                  {msg.source === 'ai' ? 'Assistant · live update' : 'Live update'}
+                  {msg.source === 'ai' ? 'Assistant · live update' : 'Instant live update'}
                 </p>
               )}
             </div>
@@ -183,9 +206,20 @@ export function OrderTrackingChat({ orderId, orderNumber }: OrderTrackingChatPro
         {error && (
           <div
             role="alert"
-            className="mb-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
+            className="mb-3 flex items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700"
           >
-            {error}
+            <span>{error}</span>
+            {failedQuestion && (
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={() => void submitQuestion(failedQuestion, { isRetry: true })}
+                className="inline-flex shrink-0 items-center gap-1 font-semibold text-red-800 hover:underline disabled:opacity-50"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Retry
+              </button>
+            )}
           </div>
         )}
 

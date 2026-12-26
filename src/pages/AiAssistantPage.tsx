@@ -124,18 +124,23 @@ export function AiAssistantPage() {
     return map;
   }, [cart]);
 
+  const selectedOrderIdRef = useRef(selectedOrderId);
+  selectedOrderIdRef.current = selectedOrderId;
+  const hasOrdersRef = useRef(false);
+  hasOrdersRef.current = orders.length > 0;
+
   useEffect(() => {
     if (mode !== 'tracking' || !user) return;
     let active = true;
     const load = async () => {
-      setOrdersLoading(true);
+      if (!hasOrdersRef.current) setOrdersLoading(true);
       setOrdersError(null);
       try {
         const res = await apiClient.get<{ orders: OrderSummary[] }>('/api/orders');
         const list = res.data.orders || [];
         if (!active) return;
         setOrders(list);
-        if (!selectedOrderId && list.length > 0) {
+        if (!selectedOrderIdRef.current && list.length > 0) {
           setSelectedOrderId(list[0].id);
         }
       } catch (err) {
@@ -148,7 +153,7 @@ export function AiAssistantPage() {
     return () => {
       active = false;
     };
-  }, [mode, user, selectedOrderId]);
+  }, [mode, user]);
 
   useEffect(() => {
     if (mode === 'food') {
@@ -712,15 +717,23 @@ export function AiAssistantPage() {
                 ))}
               </select>
             </div>
-            {selectedOrder && (
-              <Link
-                to={`/orders/${selectedOrder.id}/track`}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#101828] hover:bg-slate-50"
-              >
-                <MapPin className="h-3.5 w-3.5 text-[#E53935]" aria-hidden="true" />
-                Open live map
-              </Link>
-            )}
+            {selectedOrder &&
+              (selectedOrder.status !== 'DELIVERED' && selectedOrder.status !== 'CANCELLED' ? (
+                <Link
+                  to={`/orders/${selectedOrder.id}/track`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#101828] hover:bg-slate-50"
+                >
+                  <MapPin className="h-3.5 w-3.5 text-[#E53935]" aria-hidden="true" />
+                  Open live map
+                </Link>
+              ) : (
+                <Link
+                  to={`/orders/${selectedOrder.id}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-[#101828] hover:bg-slate-50"
+                >
+                  Order details
+                </Link>
+              ))}
           </div>
 
           {selectedOrder && (

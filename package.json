@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
-    "start": "tsx server.ts",
+    "start": "node server.ts",
     "worker:dispatch": "tsx src/workers/dispatch-worker.ts",
     "webhook:sign": "tsx scripts/sign-webhook.ts",
     "preview": "vite preview",

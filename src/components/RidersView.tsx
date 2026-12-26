@@ -1,3 +1,4 @@
+import { formatTimeIst } from '../lib/time';
 import type { RiderRow } from '../types';
 
 interface RidersViewProps {
@@ -68,10 +69,7 @@ export function RidersView({ loading, riders, error }: RidersViewProps) {
                       </td>
                       <td className="px-5 py-3.5 text-right font-mono text-xs tabular-nums text-zinc-500">
                         {rider.lastLocationAt
-                          ? new Date(rider.lastLocationAt).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                            })
+                          ? formatTimeIst(rider.lastLocationAt)
                           : '—'}
                       </td>
                     </tr>

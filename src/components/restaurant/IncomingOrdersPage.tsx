@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { formatInr } from '../../lib/nearby-booking';
+import { formatTimeIst } from '../../lib/time';
 import type { RestaurantDashboardOrder } from '../../types';
 
 interface IncomingOrdersPageProps {
@@ -128,10 +129,7 @@ export function IncomingOrdersPage({
                       {order.deliveryAddress}, {order.deliveryCity}
                     </td>
                     <td className="px-5 py-3.5 font-mono text-xs tabular-nums text-zinc-500">
-                      {new Date(order.createdAt).toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
+                      {formatTimeIst(order.createdAt)}
                     </td>
                     <td className="px-5 py-3.5 text-xs font-medium text-zinc-800">
                       {STATUS_LABELS[order.status] || order.status.replaceAll('_', ' ')}

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Bot, History, MapPin, ShoppingBag, User, Utensils } from 'lucide-react';
 import { apiClient, getApiErrorMessage } from '../lib/http';
 import { formatInr } from '../lib/nearby-booking';
+import { formatDateTimeIst } from '../lib/time';
 import { useAuth } from '../context/AuthContext';
 import { useCart } from '../context/CartContext';
 import type { OrderSummary } from '../types';
@@ -193,7 +194,7 @@ export function CustomerDashboardPage() {
                   <p className="mt-0.5 text-xs text-slate-500">
                     {order.status.replace('_', ' ')}
                     <span aria-hidden="true"> · </span>
-                    <span className="tabular-nums">{new Date(order.createdAt).toLocaleDateString()}</span>
+                    <span className="tabular-nums">{formatDateTimeIst(order.createdAt)}</span>
                   </p>
                 </div>
                 <div className="flex items-center gap-4">
